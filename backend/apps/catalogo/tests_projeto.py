@@ -85,6 +85,12 @@ class SuperficieAbertaTest(TestCase):
         self.assertEqual(
             APIClient().post("/api/venda/comprovante", {}, format="json").status_code, 401
         )
+        # O participante de evento (TSK-1763): a busca chama a plataforma com a
+        # chave do Lobby, e a confirmação entrega CPF e e-mail.
+        self.assertEqual(APIClient().get("/api/eventos/integracao").status_code, 401)
+        for rota in ("/api/eventos/participante/busca", "/api/eventos/participante/confirmacao"):
+            with self.subTest(rota=rota):
+                self.assertEqual(APIClient().post(rota, {}, format="json").status_code, 401)
 
     def test_entrar_e_senha_respondem_sem_sessao(self):
         """Corpo vazio: 400 da própria view, e não o 401 de quem não entrou."""

@@ -1,0 +1,27 @@
+{
+  "inscricao": {"codigo": "K7XM", "status": "aprovada"},
+  "pessoa": {
+    "nome": "Otávio Brandão Exemplo",
+    "email": "otavio@exemplo.invalid",
+    "whatsapp": "+5519998124470",
+    "cpf": "85433728285",
+    "rg": "23.456.789-0",
+    "perguntas": [
+      {"chave": "nome_cracha", "pergunta": "Como prefere que seu nome seja escrito no crachá?", "resposta": "Otávio"},
+      {"chave": "cargo", "pergunta": "Cargo", "resposta": "Dono(a) ou Sócio(a)"}
+    ]
+  },
+  "empresa": {
+    "cnpj": "11417827000111",
+    "razao_social": "Metalúrgica Serra Azul Ltda",
+    "cliente_conecta": true,
+    "perguntas": [
+      {"chave": "ramo", "pergunta": "Ramo de mercado", "resposta": "Indústria"}
+    ]
+  },
+  "evento": {
+    "nome": "Alta Performance nos Negócios · Turma Jan/27",
+    "data": "2027-01-27",
+    "datas": ["2027-01-27", "2027-01-28", "2027-01-29"]
+  }
+}
