@@ -58,7 +58,7 @@ const FORA = 'Não deu para consultar a plataforma de eventos agora. Preencha os
 mkdirSync(PRINTS, { recursive: true });
 
 /** O n8n de mentira: o CNPJ responde a empresa do participante. Nada vai ao de verdade. */
-async function n8nFalso(page) {
+async function n8nFalso(page, { lentos = {} } = {}) {
   const cnpjs = [];
   const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'content-type', 'Access-Control-Allow-Methods': 'POST, OPTIONS' };
   await page.route('https://n8n.sejaap.com.br/**', async (route) => {
@@ -66,7 +66,17 @@ async function n8nFalso(page) {
     const caminho = new URL(pedido.url()).pathname;
     if (pedido.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
     if (caminho === '/webhook/brasilapi-cnpj') {
-      cnpjs.push(pedido.postDataJSON());
+      const corpo = pedido.postDataJSON();
+      cnpjs.push(corpo);
+      // Um CNPJ "lento": responde depois, com a empresa dele.
+      const lento = lentos[String(JSON.stringify(corpo)).replace(/\D/g, '').slice(0, 14)];
+      if (lento) {
+        await new Promise((ok) => setTimeout(ok, lento.ms));
+        return route.fulfill({
+          status: 200, headers: cors, contentType: 'application/json',
+          body: JSON.stringify({ razao_social: lento.razao, logradouro: 'Rua Errada', numero: '1', bairro: 'Outro', municipio: 'Outra', uf: 'RJ', cep: '20000000' }),
+        });
+      }
       return route.fulfill({
         status: 200, headers: cors, contentType: 'application/json',
         body: JSON.stringify({
@@ -245,11 +255,15 @@ test('computador: não passa por cima do que já foi digitado sem perguntar', as
   await expect(page.locator(campos.email)).toHaveValue('compras@outra-empresa.invalid');
   await page.screenshot({ path: PRINTS + '26-participante-substituir-1366.png' });
 
+  await expect(pergunta).toContainText('Mantendo o digitado, o representante fica como está.');
   await pergunta.getByRole('button', { name: 'Manter o digitado' }).click();
+  // O representante tinha conflito: fica inteiro como estava (o e-mail de uma
+  // pessoa não ganha o CPF e o telefone de outra). A empresa, vazia, entra.
   await expect(page.locator(campos.email)).toHaveValue('compras@outra-empresa.invalid');
-  await expect(page.locator(campos.cpf)).toHaveValue(P.cpf);
-  await expect(page.locator(campos.telefone)).toHaveValue(P.telefone);
+  await expect(page.locator(campos.cpf)).toHaveValue('');
+  await expect(page.locator(campos.telefone)).toHaveValue('');
   await expect(page.locator(campos.cnpj)).toHaveValue(P.cnpj);
+  await expect(page.locator(campos.razao)).toHaveValue(P.empresa);
   await expect(page.locator('[data-evento-preenchido]')).toContainText(P.evento);
 
   // E o "Substituir", numa segunda busca.
@@ -257,6 +271,8 @@ test('computador: não passa por cima do que já foi digitado sem perguntar', as
   await eVoce(page).getByRole('button', { name: 'Sim, sou eu' }).click();
   await page.locator('[data-substituir]').getByRole('button', { name: 'Substituir' }).click();
   await expect(page.locator(campos.email)).toHaveValue(P.email);
+  await expect(page.locator(campos.cpf)).toHaveValue(P.cpf);
+  await expect(page.locator(campos.telefone)).toHaveValue(P.telefone);
   conferePedidos(pedidos);
 
   async function buscaCodigoSemConferirVazios(p, codigo) {
@@ -270,6 +286,31 @@ test('computador: não passa por cima do que já foi digitado sem perguntar', as
     await expect(eVoce(p)).toContainText(P.nome);
     return { text: async () => corpo };
   }
+});
+
+test('computador: a busca do CNPJ digitado ainda no ar não passa por cima do CNPJ da inscrição', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  const n8n = await n8nFalso(page, { lentos: { '22122190000152': { ms: 3000, razao: 'Empresa Digitada Antes Ltda' } } });
+  await entrar(page);
+  await passoEmpresa(page);
+
+  // O consultor digita um CNPJ e manda validar; a resposta demora.
+  await page.locator(campos.cnpj).fill('22.122.190/0001-52');
+  await page.getByRole('button', { name: /Validar CNPJ/ }).click();
+  await expect(page.getByRole('button', { name: /Buscando/ })).toBeVisible();
+  // No meio, o participante: o CNPJ da inscrição substitui o digitado.
+  await page.locator('#ev-codigo').fill('k7xm');
+  await cartao(page).getByRole('button', { name: 'Buscar' }).click();
+  await eVoce(page).getByRole('button', { name: 'Sim, sou eu' }).click();
+  await page.locator('[data-substituir]').getByRole('button', { name: 'Substituir' }).click();
+  await expect(page.locator(campos.cnpj)).toHaveValue(P.cnpj);
+  // A busca do CNPJ da inscrição saiu, e a resposta velha chega depois sem mexer.
+  await expect.poll(() => n8n.cnpjs.length).toBe(2);
+  await page.waitForTimeout(3500);
+  await expect(page.locator(campos.razao)).toHaveValue(P.empresa);
+  await expect(page.locator('#emp-cnpj')).toHaveValue(P.cnpj);
+  await expect(page.getByText('Dados encontrados na Receita Federal')).toBeVisible();
+  await expect(page.locator('input[value="Rua Errada"]')).toHaveCount(0);
 });
 
 /**

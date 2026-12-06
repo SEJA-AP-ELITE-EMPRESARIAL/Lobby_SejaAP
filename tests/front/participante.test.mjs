@@ -110,6 +110,10 @@ test('a confirmação: o sim traz a ficha, o não não traz nada, a vencida avis
   const vencida = lobby(() => resposta(404, { erro: 'x' }));
   await assert.rejects(vencida.respondeParticipante('c'.repeat(43), true), (e) => e.message === vencida.MSG_CONSULTA_VENCIDA);
 
+  // O teto de confirmações: espera, e a consulta ainda vale.
+  const teto = lobby(() => resposta(429, {}));
+  await assert.rejects(teto.respondeParticipante('c'.repeat(43), true), (e) => e.espera === true);
+
   const fora = lobby(() => resposta(503, { erro: 'x' }));
   await assert.rejects(fora.respondeParticipante('c'.repeat(43), true), (e) => e.message === fora.MSG_EVENTOS_FORA);
   // O não com a rede fora não trava a tela: a ficha vence sozinha no servidor.
@@ -144,11 +148,18 @@ test('não passa por cima do que já foi digitado sem perguntar', () => {
   // Outro e-mail e outro CNPJ: pergunta, com os rótulos.
   const atual = { cnpj: '22.122.190/0001-52', repEmail: 'outro@exemplo.invalid', repNome: '' };
   assert.deepEqual(conflitosDaFicha(atual, novos).map((c) => c.rotulo), ['CNPJ', 'E-mail']);
-  // "Manter o digitado": só os vazios entram.
-  const mantendo = camposParaPreencher(atual, novos, false);
-  assert.equal(mantendo.cnpj, undefined);
-  assert.equal(mantendo.repEmail, undefined);
-  assert.equal(mantendo.repNome, 'Otávio Brandão Exemplo');
+  // "Manter o digitado": o bloco com conflito fica inteiro como está. O CNPJ de
+  // uma empresa não ganha a razão social de outra, nem o e-mail de uma pessoa o
+  // nome e o CPF de outra.
+  assert.deepEqual(camposParaPreencher(atual, novos, false), {});
+  // Conflito só na pessoa: a empresa (vazia) entra, a pessoa fica.
+  const soAPessoa = { repEmail: 'outro@exemplo.invalid' };
+  assert.deepEqual(camposParaPreencher(soAPessoa, novos, false), { cnpj: novos.cnpj, razaoSocial: novos.razaoSocial });
+  // Conflito só na empresa: a pessoa entra, nos campos vazios.
+  const soAEmpresa = { cnpj: '22.122.190/0001-52', repTelefone: '(19) 99812-4470' };
+  assert.deepEqual(camposParaPreencher(soAEmpresa, novos, false), {
+    repNome: novos.repNome, repCpf: novos.repCpf, repEmail: novos.repEmail,
+  });
   // "Substituir": tudo.
   assert.deepEqual(camposParaPreencher(atual, novos, true), novos);
 });

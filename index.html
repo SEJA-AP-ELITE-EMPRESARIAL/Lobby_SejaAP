@@ -1955,6 +1955,7 @@ async function respondeParticipante(consulta, confirmado) {
   }
   if (!confirmado) return null;
   if (r.status === 404 || r.status === 400) throw new Error(MSG_CONSULTA_VENCIDA);
+  if (r.status === 429) { const erro = new Error('Muitas confirmações seguidas. Espere um minuto e tente de novo.'); erro.espera = true; throw erro; }
   if (!r.ok) throw new Error(MSG_EVENTOS_FORA);
   const d = await r.json().catch(() => null);
   if (!d || typeof d !== 'object') throw new Error(MSG_EVENTOS_FORA);
@@ -1997,10 +1998,27 @@ function conflitosDaFicha(atual, novos) {
     .map(([k, rotulo]) => ({ k, rotulo }));
 }
 
-// O que de fato entra: tudo (substituir) ou só o que está vazio.
+// Os dois blocos da ficha: a empresa e a pessoa. Num bloco com conflito, o
+// "Manter o digitado" não completa os vazios: o CNPJ de uma empresa não ganha a
+// razão social de outra, nem o e-mail de uma pessoa o nome e o CPF de outra.
+const GRUPOS_DO_PARTICIPANTE = [
+  { nome: 'a empresa', campos: ['cnpj', 'razaoSocial'] },
+  { nome: 'o representante', campos: ['repNome', 'repCpf', 'repEmail', 'repTelefone'] },
+];
+const grupoDoCampo = (k) => GRUPOS_DO_PARTICIPANTE.find((g) => g.campos.includes(k));
+
+// Os blocos que o "Manter o digitado" deixa como estão (os que têm conflito).
+function gruposMantidos(conflitos) {
+  return GRUPOS_DO_PARTICIPANTE.filter((g) => conflitos.some((c) => g.campos.includes(c.k)));
+}
+
+// O que de fato entra: tudo (substituir), ou só os vazios dos blocos sem conflito.
 function camposParaPreencher(atual, novos, substituir) {
   if (substituir) return { ...novos };
-  return Object.fromEntries(Object.entries(novos).filter(([k]) => !String((atual && atual[k]) || '').trim()));
+  const mantidos = gruposMantidos(conflitosDaFicha(atual, novos));
+  return Object.fromEntries(Object.entries(novos).filter(([k]) => (
+    !mantidos.includes(grupoDoCampo(k)) && !String((atual && atual[k]) || '').trim()
+  )));
 }
 
 // A câmera faz sentido no celular e no tablet (dedo na tela, ou tela estreita).
@@ -2276,6 +2294,7 @@ function ParticipanteDoEvento({ atual, evento, onPreencher }) {
   const responder = async (sim) => {
     if (!achado || estado === 'respondendo') return;
     const { consulta, evento: nomeDoEvento } = achado;
+    setMsg(null);
     setEstado('respondendo');
     const geracao = sessaoLobby.geracao;
     let ficha;
@@ -2284,6 +2303,8 @@ function ParticipanteDoEvento({ atual, evento, onPreencher }) {
     } catch (e) {
       if (!vale(geracao)) return;
       if (fimDeSessao(e)) { setEstado('confirmar'); return; }
+      // O teto de confirmações: a consulta ainda vale, e o "É você?" fica.
+      if (e.espera) { setEstado('confirmar'); setMsg({ tom: 'aviso', texto: e.message }); return; }
       setAchado(null);
       setEstado('idle');
       setMsg({ tom: 'erro', texto: e.message || MSG_CONSULTA_VENCIDA });
@@ -2407,6 +2428,7 @@ function ParticipanteDoEvento({ atual, evento, onPreencher }) {
           <div style={{ font: '600 15px var(--font-primary)', color: 'var(--text)', marginBottom: 6 }}>Já há dados digitados</div>
           <p style={{ font: '400 13px var(--font-secondary)', color: 'var(--text-secondary)', margin: '0 0 14px' }}>
             A inscrição traz outro valor para: <strong>{pergunta.conflitos.map((c) => c.rotulo).join(', ')}</strong>. Substituir pelo da inscrição?
+            {' '}Mantendo o digitado, {gruposMantidos(pergunta.conflitos).map((g) => g.nome).join(' e ')} fica{gruposMantidos(pergunta.conflitos).length > 1 ? 'm' : ''} como está.
           </p>
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
             <button type="button" className="btn-prim" onClick={() => preencher(camposParaPreencher(atual, pergunta.campos, true), pergunta.evento)}>
@@ -3203,9 +3225,16 @@ function App({ motivoAoAbrir }) {
   // (`confereSessao`, TSK-1513). Só o 401 barra, e aí quem cuida é o login.
   // `cnpjDado`: o CNPJ que acabou de entrar sem passar pelo estado ainda (o do
   // participante de evento, TSK-1763). Sem ele (o clique, o Enter), o do campo.
+  //
+  // A resposta só entra se o CNPJ do campo ainda for o perguntado: o CNPJ que
+  // muda com uma busca no ar (redigitado, ou trocado pelo do participante) não
+  // recebe a razão social e o endereço do anterior. Por isso o CNPJ dado não
+  // espera a busca no ar: a dele é outra.
   const validateCnpj = async (cnpjDado) => {
-    const cnpj = typeof cnpjDado === 'string' ? cnpjDado : s.cnpj;
-    if (!isCNPJ(cnpj) || s.cnpjStatus === 'loading') { if (!isCNPJ(cnpj)) patch({ cnpjStatus: 'error', cnpjErr: 'CNPJ inválido' }); return; }
+    const dado = typeof cnpjDado === 'string';
+    const cnpj = dado ? cnpjDado : s.cnpj;
+    if (!isCNPJ(cnpj) || (!dado && s.cnpjStatus === 'loading')) { if (!isCNPJ(cnpj)) patch({ cnpjStatus: 'error', cnpjErr: 'CNPJ inválido' }); return; }
+    const aindaEle = (d) => onlyDigits(d.cnpj) === onlyDigits(cnpj);
     patch({ cnpjStatus: 'loading', cnpjErr: '' });
     const geracao = sessaoLobby.geracao;
     try {
@@ -3213,7 +3242,7 @@ function App({ motivoAoAbrir }) {
       const r = await fetchCnpj(cnpj);
       // A resposta de uma sessão que já acabou não preenche a tela de ninguém.
       if (geracao !== sessaoLobby.geracao) return;
-      patch((d) => ({
+      patch((d) => (!aindaEle(d) ? {} : {
         cnpjStatus: 'done',
         razaoSocial: r.razaoSocial || d.razaoSocial,
         inscricaoEstadual: r.inscricaoEstadual || d.inscricaoEstadual,
@@ -3225,7 +3254,7 @@ function App({ motivoAoAbrir }) {
       // "Buscando…", e a resposta não preenche a tela de ninguém.
       if (fimDeSessao(e) || geracao !== sessaoLobby.geracao) return;
       // Permite preenchimento manual mesmo se a consulta falhar.
-      patch({ cnpjStatus: 'manual', cnpjErr: 'Não foi possível consultar. Preencha manualmente.' });
+      patch((d) => (!aindaEle(d) ? {} : { cnpjStatus: 'manual', cnpjErr: 'Não foi possível consultar. Preencha manualmente.' }));
     }
   };
 
