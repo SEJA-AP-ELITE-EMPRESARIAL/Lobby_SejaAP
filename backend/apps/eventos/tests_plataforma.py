@@ -89,6 +89,14 @@ class RespostasTest(Base):
         with self.assertRaises(plataforma.NaoEncontrado):
             plataforma.consultar(codigo=CODIGO)
 
+    def test_404_fora_do_contrato_e_rota_ausente(self):
+        """A rota que sumiu (ou o EVENTOS_API_URL errado) não é "não achei"."""
+        for corpo in (b"<html>Not Found</html>", {"detail": "Not found."}, {"erro": "outro", "mensagem": "x"}):
+            with self.subTest(corpo=corpo):
+                self.responde(404, corpo)
+                with self.assertLogs("apps.eventos.plataforma", level="ERROR"):
+                    self.assertSemResposta("rota_ausente")
+
     def test_chave_recusada(self):
         with override_settings(LOBBY_INTEGRACAO_CHAVE="outra-chave-qualquer-de-teste"):
             with self.assertLogs("apps.eventos.plataforma", level="ERROR") as logs:

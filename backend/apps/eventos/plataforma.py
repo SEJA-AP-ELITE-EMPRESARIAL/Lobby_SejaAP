@@ -63,7 +63,8 @@ class SemResposta(Exception):
 
     `motivo`: `nao_configurado` (sem chave ou sem URL https), `indisponivel`
     (5xx, rede, lento), `limite` (o 429), `nao_autorizado` (401/403),
-    `dados_invalidos` (400), `redirecionado` ou `resposta_inesperada` (outro 4xx,
+    `dados_invalidos` (400), `rota_ausente` (o 404 sem `nao_encontrado`),
+    `redirecionado` ou `resposta_inesperada` (outro 4xx,
     ou um 200 fora do contrato). `tentar_em`: os segundos do `Retry-After`.
     """
 
@@ -156,7 +157,16 @@ def _traduz(erro_http):
         return SemResposta("redirecionado")
     codigo = _codigo_do_erro(erro_http)
     if status == 404:
-        return NaoEncontrado()
+        # Só o 404 do contrato é "não achei". Outro 404 (a rota que mudou, o
+        # EVENTOS_API_URL errado, uma página da borda) é a integração quebrada: o
+        # consultor não pode ver "não achei" para todo crachá sem ninguém saber.
+        if codigo == "nao_encontrado":
+            return NaoEncontrado()
+        logger.error(
+            "participante: a plataforma respondeu 404 fora do contrato — a rota está no ar? "
+            "Confira também o EVENTOS_API_URL",
+        )
+        return SemResposta("rota_ausente")
     if status == 429:
         tentar_em = _segundos(erro_http.headers.get("Retry-After"))
         logger.warning("participante: limite da plataforma (429); tentar em %s s", tentar_em)
