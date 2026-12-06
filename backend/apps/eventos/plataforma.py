@@ -28,7 +28,7 @@ O QUE SAI DAQUI
 
 `consultar(token=...)` ou `consultar(codigo=...)` devolve o corpo do 200 (um
 dict, conferido por cima: tem `pessoa` ou `empresa` como objeto). Levanta
-`NaoEncontrado` no 404 e `SemResposta` em todo o resto, com um `motivo` curto.
+`NaoEncontrado` no 404 do contrato (`erro: "nao_encontrado"`) e `SemResposta` em todo o resto, com um `motivo` curto.
 Nada é guardado aqui: a pendência da confirmação e a pausa depois de uma falha
 são do `servicos`.
 """

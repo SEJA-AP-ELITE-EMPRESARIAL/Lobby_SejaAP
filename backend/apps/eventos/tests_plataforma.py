@@ -4,7 +4,7 @@ plataforma falsa no loopback.
 
 O contrato é o da TSK-1762: POST, o token ou o código no corpo e nunca na URL, a
 chave no `Bearer`, um `User-Agent` que a Cloudflare deixa passar e nenhum
-redirecionamento seguido. Só o 200 do contrato vira a ficha e só o 404 vira "não
+redirecionamento seguido. Só o 200 do contrato vira a ficha e só o 404 do contrato (`nao_encontrado`) vira "não
 achou": o resto é "sem resposta", com o motivo. E nada do que entra ou sai vai
 ao log.
 """

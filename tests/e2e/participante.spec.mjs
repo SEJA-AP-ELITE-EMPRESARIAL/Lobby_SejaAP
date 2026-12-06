@@ -288,6 +288,26 @@ test('computador: não passa por cima do que já foi digitado sem perguntar', as
   }
 });
 
+test('computador: "Manter o digitado" com conflito na empresa e no representante não preenche nada nem diz que preencheu', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await n8nFalso(page);
+  await entrar(page);
+  await passoEmpresa(page);
+  await page.locator(campos.cnpj).fill('22.122.190/0001-52');
+  await page.locator(campos.email).fill('compras@outra-empresa.invalid');
+  await page.locator('#ev-codigo').fill('k7xm');
+  await cartao(page).getByRole('button', { name: 'Buscar' }).click();
+  await eVoce(page).getByRole('button', { name: 'Sim, sou eu' }).click();
+  const pergunta = page.locator('[data-substituir]');
+  await expect(pergunta).toContainText('a empresa e o representante ficam como estão');
+  await pergunta.getByRole('button', { name: 'Manter o digitado' }).click();
+  await expect(aviso(page)).toContainText('Nada foi preenchido');
+  await expect(page.locator('[data-evento-preenchido]')).toHaveCount(0);
+  await expect(page.locator(campos.cnpj)).toHaveValue('22.122.190/0001-52');
+  await expect(page.locator(campos.email)).toHaveValue('compras@outra-empresa.invalid');
+  for (const id of [campos.razao, campos.nome, campos.cpf, campos.telefone]) await expect(page.locator(id)).toHaveValue('');
+});
+
 test('computador: a busca do CNPJ digitado ainda no ar não passa por cima do CNPJ da inscrição', async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
   const n8n = await n8nFalso(page, { lentos: { '22122190000152': { ms: 3000, razao: 'Empresa Digitada Antes Ltda' } } });

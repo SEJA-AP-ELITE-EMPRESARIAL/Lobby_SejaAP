@@ -2001,6 +2001,9 @@ function conflitosDaFicha(atual, novos) {
 // Os dois blocos da ficha: a empresa e a pessoa. Num bloco com conflito, o
 // "Manter o digitado" não completa os vazios: o CNPJ de uma empresa não ganha a
 // razão social de outra, nem o e-mail de uma pessoa o nome e o CPF de outra.
+// Conflito só existe em campo que a ficha traz: um campo digitado que a
+// inscrição não tem (o telefone de fora do Brasil, um CNPJ que veio nulo) não
+// conta, e o consultor confere o bloco no aviso de "confira e corrija".
 const GRUPOS_DO_PARTICIPANTE = [
   { nome: 'a empresa', campos: ['cnpj', 'razaoSocial'] },
   { nome: 'o representante', campos: ['repNome', 'repCpf', 'repEmail', 'repTelefone'] },
@@ -2283,12 +2286,15 @@ function ParticipanteDoEvento({ atual, evento, onPreencher }) {
   };
 
   const preencher = (campos, nomeDoEvento) => {
-    onPreencher(campos, nomeDoEvento);
+    const nada = Object.keys(campos).length === 0;
+    // Nada a preencher (o "Manter o digitado" com conflito nos dois blocos): os
+    // campos não mudam, e a tela não diz que vieram do evento.
+    if (!nada) onPreencher(campos, nomeDoEvento);
     setAchado(null);
     setPergunta(null);
     setCodigo('');
     setEstado('idle');
-    setMsg(null);
+    setMsg(nada ? { tom: 'info', texto: 'Nada foi preenchido: os dados digitados ficaram como estavam.' } : null);
   };
 
   const responder = async (sim) => {
@@ -2428,7 +2434,7 @@ function ParticipanteDoEvento({ atual, evento, onPreencher }) {
           <div style={{ font: '600 15px var(--font-primary)', color: 'var(--text)', marginBottom: 6 }}>Já há dados digitados</div>
           <p style={{ font: '400 13px var(--font-secondary)', color: 'var(--text-secondary)', margin: '0 0 14px' }}>
             A inscrição traz outro valor para: <strong>{pergunta.conflitos.map((c) => c.rotulo).join(', ')}</strong>. Substituir pelo da inscrição?
-            {' '}Mantendo o digitado, {gruposMantidos(pergunta.conflitos).map((g) => g.nome).join(' e ')} fica{gruposMantidos(pergunta.conflitos).length > 1 ? 'm' : ''} como está.
+            {' '}Mantendo o digitado, {gruposMantidos(pergunta.conflitos).map((g) => g.nome).join(' e ')} {gruposMantidos(pergunta.conflitos).length > 1 ? 'ficam como estão' : 'fica como está'}.
           </p>
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
             <button type="button" className="btn-prim" onClick={() => preencher(camposParaPreencher(atual, pergunta.campos, true), pergunta.evento)}>
