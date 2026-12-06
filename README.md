@@ -513,9 +513,13 @@ index.html ──POST /api/eventos/participante/confirmacao {consulta, confirmad
 - **O preenchimento:** CNPJ e razão social (empresa); nome, CPF, e-mail e telefone
   (representante; o telefone é o `whatsapp` da inscrição sem o +55, e número de fora
   do Brasil fica de fora). Campo que já tinha outra coisa digitada não é trocado sem
-  perguntar ("Substituir" ou "Manter o digitado"). O CNPJ novo segue para a busca do
-  n8n, como se tivesse sido digitado, e o cartão mostra de qual evento vieram os
-  dados. Tudo segue editável.
+  perguntar ("Substituir" ou "Manter o digitado"). O "Manter o digitado" deixa
+  inteiro o bloco que tem conflito (a empresa, ou o representante): o CNPJ de uma
+  empresa não ganha a razão social de outra. O CNPJ novo segue para a busca do n8n,
+  como se tivesse sido digitado; trocar um CNPJ que já estava no campo apaga o
+  endereço e a inscrição estadual da empresa anterior, que vêm de novo da Receita
+  (se a busca falhar, ficam vazios para digitar). O cartão mostra de qual evento
+  vieram os dados. Tudo segue editável.
 - **Não achou:** "Não achei esse participante.", sem detalhe. **Plataforma fora**
   (tempo esgotado, 5xx, 429, chave recusada): o aviso no cartão, e o consultor
   digita à mão. Depois de uma falha, ninguém pergunta por 30 s (ou o `Retry-After`

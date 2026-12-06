@@ -2244,6 +2244,13 @@ function ParticipanteDoEvento({ atual, evento, onPreencher }) {
   const [pergunta, setPergunta] = useState(null); // { campos, conflitos, evento }
   const campoCodigo = useRef(null);
   const montado = useRef(true);
+  // Os campos e o `onPreencher` do render MAIS RECENTE: a resposta do "Sim"
+  // chega depois, e o consultor pode ter digitado no meio. A comparação e o
+  // preenchimento são com o que está na tela quando ela chega.
+  const atualRef = useRef(atual);
+  atualRef.current = atual;
+  const onPreencherRef = useRef(onPreencher);
+  onPreencherRef.current = onPreencher;
   const comCamera = useMemo(() => celularComCamera(), []);
 
   useEffect(() => {
@@ -2289,7 +2296,7 @@ function ParticipanteDoEvento({ atual, evento, onPreencher }) {
     const nada = Object.keys(campos).length === 0;
     // Nada a preencher (o "Manter o digitado" com conflito nos dois blocos): os
     // campos não mudam, e a tela não diz que vieram do evento.
-    if (!nada) onPreencher(campos, nomeDoEvento);
+    if (!nada) onPreencherRef.current(campos, nomeDoEvento);
     setAchado(null);
     setPergunta(null);
     setCodigo('');
@@ -2327,7 +2334,7 @@ function ParticipanteDoEvento({ atual, evento, onPreencher }) {
     }
     const campos = camposDaFicha(ficha);
     const evt = (ficha.evento && ficha.evento.nome) || nomeDoEvento || '';
-    const conflitos = conflitosDaFicha(atual, campos);
+    const conflitos = conflitosDaFicha(atualRef.current, campos);
     if (conflitos.length) {
       setAchado(null);
       setPergunta({ campos, conflitos, evento: evt });
@@ -2434,13 +2441,14 @@ function ParticipanteDoEvento({ atual, evento, onPreencher }) {
           <div style={{ font: '600 15px var(--font-primary)', color: 'var(--text)', marginBottom: 6 }}>Já há dados digitados</div>
           <p style={{ font: '400 13px var(--font-secondary)', color: 'var(--text-secondary)', margin: '0 0 14px' }}>
             A inscrição traz outro valor para: <strong>{pergunta.conflitos.map((c) => c.rotulo).join(', ')}</strong>. Substituir pelo da inscrição?
+            {pergunta.conflitos.some((c) => c.k === 'cnpj') && ' Substituindo o CNPJ, o endereço e a inscrição estadual digitados saem, e vêm da Receita pelo CNPJ da inscrição.'}
             {' '}Mantendo o digitado, {gruposMantidos(pergunta.conflitos).map((g) => g.nome).join(' e ')} {gruposMantidos(pergunta.conflitos).length > 1 ? 'ficam como estão' : 'fica como está'}.
           </p>
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-            <button type="button" className="btn-prim" onClick={() => preencher(camposParaPreencher(atual, pergunta.campos, true), pergunta.evento)}>
+            <button type="button" className="btn-prim" onClick={() => preencher(camposParaPreencher(atualRef.current, pergunta.campos, true), pergunta.evento)}>
               <span className="ms-icon" style={{ fontSize: 18 }}>published_with_changes</span>Substituir
             </button>
-            <button type="button" className="btn-ghost" onClick={() => preencher(camposParaPreencher(atual, pergunta.campos, false), pergunta.evento)}>
+            <button type="button" className="btn-ghost" onClick={() => preencher(camposParaPreencher(atualRef.current, pergunta.campos, false), pergunta.evento)}>
               Manter o digitado
             </button>
           </div>
@@ -3268,9 +3276,18 @@ function App({ motivoAoAbrir }) {
   // A ficha confirmada pelo participante entra nos campos do passo Empresa (o
   // `ParticipanteDoEvento` já perguntou antes de passar por cima do que estava
   // digitado). O CNPJ novo segue para a mesma busca do n8n de quem digita.
+  //
+  // Trocar um CNPJ que já estava no campo por outro é trocar de empresa: o
+  // endereço e a inscrição estadual da anterior saem (a busca do CNPJ novo os
+  // traz; se ela falhar, ficam vazios para digitar), e não ficam ao lado do
+  // CNPJ de outra empresa. O `ParticipanteDoEvento` avisa isso na pergunta.
   const preencheParticipante = (campos, evento) => {
     const cnpjNovo = campos.cnpj && onlyDigits(campos.cnpj) !== onlyDigits(s.cnpj) ? campos.cnpj : null;
+    const trocouDeEmpresa = !!cnpjNovo && onlyDigits(s.cnpj).length > 0;
     patch({
+      ...(trocouDeEmpresa ? {
+        razaoSocial: '', inscricaoEstadual: '', endereco: '', numero: '', complemento: '', bairro: '', cidade: '', estado: '', cep: '', cepStatus: 'idle',
+      } : {}),
       ...campos,
       evEvento: evento || '',
       ...(cnpjNovo ? { cnpjStatus: 'idle', cnpjErr: '', casEliteAMao: '', casAviso: '' } : {}),
