@@ -221,7 +221,7 @@ test('antes do CNPJ, CEP e Pix (webhooks diretos): só o 401 barra', async () =>
     assert.equal(l.quedas.length, 0);
   }
   // A ordem, no index.html: a conferência vem antes do webhook.
-  for (const [funcao, webhook] of [['const validateCnpj', 'fetchCnpj(s.cnpj)'], ['const validateCep', 'fetchCep(s.cep)'], ['const generatePix', 'fetch(PIX_CREATE_URL']]) {
+  for (const [funcao, webhook] of [['const validateCnpj', 'fetchCnpj(cnpj)'], ['const validateCep', 'fetchCep(s.cep)'], ['const generatePix', 'fetch(PIX_CREATE_URL']]) {
     const corpo = entre(funcao, webhook, { incluiFim: true });
     assert.ok(corpo.includes('await confereSessao()'), `${funcao} não confere a sessão antes do webhook`);
   }
