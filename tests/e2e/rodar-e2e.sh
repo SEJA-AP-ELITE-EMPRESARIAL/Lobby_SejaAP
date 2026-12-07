@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # E2E do Lobby: a tela real (o index.html no Chromium), o backend local (Django
 # com SQLite descartável) e um Conecta falso no lugar do de verdade. Nasceu com o
-# sinal de presença (TSK-1520); o Casais de Alta Performance (TSK-1622) roda aqui
-# também.
+# sinal de presença (TSK-1520); o Casais de Alta Performance (TSK-1622) e o
+# participante de evento do passo Empresa (TSK-1763, com uma Plataforma de
+# Eventos falsa) rodam aqui também.
 #
 #   tests/e2e/rodar-e2e.sh                     # todos os *.spec.mjs
 #   tests/e2e/rodar-e2e.sh casais.spec.mjs     # um só (o rodar-presenca.sh é isto)
 #   PYTHON=…                                   # outro interpretador
 #
 # Na primeira vez: `npm ci` nesta pasta e `npx playwright install chromium`.
-# Sobe os três em 127.0.0.1, roda os specs e derruba tudo ao sair, com sucesso ou
+# Sobe os quatro em 127.0.0.1, roda os specs e derruba tudo ao sair, com sucesso ou
 # não. Os prints vão para tests/e2e/prints-da-rodada/ (fora do git);
 # `E2E_PRINTS=tests/e2e/prints` renova os de referência. Nada aqui fala com
 # produção: ver apoio/settings_e2e.py (e, no Casais, os webhooks do n8n são
@@ -24,6 +25,7 @@ PY="${PYTHON:-$BACK/.venv/bin/python}"
 PORTA_CONECTA="${PORTA_CONECTA:-41561}"
 PORTA_BACK="${PORTA_BACK:-41562}"
 PORTA_FRONT="${PORTA_FRONT:-41563}"
+PORTA_EVENTOS="${PORTA_EVENTOS:-41564}"
 
 TMP="$(mktemp -d)"
 PIDS=()
@@ -62,6 +64,7 @@ esperar() {
 }
 
 export E2E_CONECTA="http://127.0.0.1:$PORTA_CONECTA"
+export E2E_EVENTOS="http://127.0.0.1:$PORTA_EVENTOS"
 export E2E_BANCO="$TMP/db.sqlite3"
 export DJANGO_SETTINGS_MODULE=settings_e2e
 export PYTHONPATH="$E2E/apoio${PYTHONPATH:+:$PYTHONPATH}"
@@ -70,6 +73,12 @@ livre "$PORTA_CONECTA" "Conecta falso"
 "$PY" "$E2E/apoio/conecta_falso.py" "$PORTA_CONECTA" >"$TMP/conecta.log" 2>&1 &
 PIDS+=($!)
 esperar "$E2E_CONECTA/_sinais" "Conecta falso" "$TMP/conecta.log" "$!"
+
+# A Plataforma de Eventos falsa (TSK-1763): o participante do passo Empresa.
+livre "$PORTA_EVENTOS" "Plataforma de eventos falsa"
+"$PY" "$E2E/apoio/eventos_falso.py" "$PORTA_EVENTOS" >"$TMP/eventos.log" 2>&1 &
+PIDS+=($!)
+esperar "$E2E_EVENTOS/_consultas" "Plataforma de eventos falsa" "$TMP/eventos.log" "$!"
 
 # O banco nasce com o catálogo (as migrations o semeiam).
 (cd "$BACK" && "$PY" manage.py migrate --noinput -v 0)

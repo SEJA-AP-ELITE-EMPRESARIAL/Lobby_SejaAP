@@ -66,6 +66,7 @@ INSTALLED_APPS = [
     "apps.categorias_financeiras",
     "apps.dh_avaliacao",
     "apps.casais",
+    "apps.eventos",
     "apps.integracao",
 ]
 
@@ -169,6 +170,12 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 #             pode virar 500 no lobby do consultor por causa de um contador.
 #   assercao  o `jti`. Falha FECHADA: sem Redis não há como saber se a asserção
 #             é repetida, e a integração responde 503.
+#   pendencias  o participante de evento que espera o "É você?" (TSK-1763,
+#             `apps/eventos/servicos.py`): uns minutos, uma vez só, e nunca em
+#             tabela. Falha FECHADA: sem Redis a busca avisa e o consultor
+#             digita à mão. Precisa ser o MESMO para os 3 workers (a busca cai
+#             num, a confirmação noutro); sem `LOBBY_REDIS_URL` é por processo,
+#             o que só serve para rodar local com um processo.
 # Tempo curto de conexão nos dois: um Redis que não responde não pode segurar a
 # requisição do consultor por segundos.
 _redis = os.environ.get("LOBBY_REDIS_URL", "").strip()
@@ -187,6 +194,12 @@ CACHES = (
             "KEY_PREFIX": "lobby",
             "OPTIONS": _opcoes_do_redis,
         },
+        "pendencias": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": _redis,
+            "KEY_PREFIX": "lobby",
+            "OPTIONS": _opcoes_do_redis,
+        },
     }
     if _redis
     else {
@@ -194,6 +207,10 @@ CACHES = (
         "assercao": {
             "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
             "LOCATION": "assercao",
+        },
+        "pendencias": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "pendencias",
         },
     }
 )
@@ -255,6 +272,15 @@ CONECTA_ASSERCAO_TOLERANCIA_SEGUNDOS = max(
 # teto do Conecta para a rota (30/min, 120/h) é UM para o Lobby inteiro, e quem o
 # esgota fecha a pergunta para todos: ver `apps/casais/servicos.py`.
 LOBBY_CASAIS_CONSULTAS_POR_HORA = max(1, int(os.environ.get("LOBBY_CASAIS_CONSULTAS_POR_HORA", "20")))
+
+# === Plataforma de Eventos (TSK-1763) ===
+# O passo Empresa puxa pessoa e empresa de um participante de evento pelo QR do
+# crachá ou pelo código de 4 caracteres. Quem chama a plataforma é o backend
+# (`apps/eventos/plataforma.py`), com a chave no `Authorization`; o navegador
+# nunca a vê. Chave vazia = integração DESLIGADA: a tela avisa e ninguém chama a
+# plataforma. A URL tem de ser https (fora do loopback, que é o dos testes).
+EVENTOS_API_URL = os.environ.get("EVENTOS_API_URL", "https://eventos.sejaap.com.br").strip()
+LOBBY_INTEGRACAO_CHAVE = os.environ.get("LOBBY_INTEGRACAO_CHAVE", "").strip()
 
 # === n8n ===
 # Segredo compartilhado com o fluxo do n8n, que o usa para chamar
@@ -366,6 +392,12 @@ REST_FRAMEWORK = {
         # que protege o balde do Conecta é o `LOBBY_CASAIS_CONSULTAS_POR_HORA`,
         # acima: este teto conta também a resposta guardada.
         "casais_elite": os.environ.get("LOBBY_RATE_CASAIS_ELITE", "60/hour"),
+        # O participante de evento (TSK-1763), por pessoa: a busca pelo código
+        # ou pelo QR, e a resposta ao "É você?". A plataforma limita a 60/min
+        # para o Lobby inteiro; 20 por pessoa impede um vendedor (ou um script
+        # com a sessão dele) de varrer códigos e de esgotar o balde dos outros.
+        "eventos_busca": os.environ.get("LOBBY_RATE_EVENTOS_BUSCA", "20/min"),
+        "eventos_confirmacao": os.environ.get("LOBBY_RATE_EVENTOS_CONFIRMACAO", "20/min"),
         # Integração com o Conecta (TSK-1059, ADR-002 §10.4). Toda chamada sai do
         # MESMO IP, o do servidor do Conecta: teto por IP limitaria o portal
         # inteiro de uma vez. Depois da asserção a chamada tem pessoa, e o teto é
@@ -432,6 +464,9 @@ if "test" in sys.argv:
     # conversa com o Conecta liga um servidor falso por `override_settings`.
     IDENTIDADE_URL = ""
     IDENTIDADE_APP_KEY = ""
+    # Nem a plataforma de eventos (TSK-1763): quem testa liga uma falsa.
+    EVENTOS_API_URL = ""
+    LOBBY_INTEGRACAO_CHAVE = ""
 
 # O /metrics fica FORA do redirect para https, e isso é necessário, não frouxidão.
 #

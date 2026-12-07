@@ -183,3 +183,11 @@ jobs:
         run: |
           TZ=America/Sao_Paulo node --test tests/front/casais.test.mjs
           TZ=UTC node --test tests/front/casais.test.mjs
+
+      - name: Participante de evento (código do crachá, "É você?", sem sobrescrever)
+        # TSK-1763: roda o trecho de JS puro do index.html. A busca e a
+        # confirmação só falam com /api/eventos/… (a chave e a plataforma nunca
+        # chegam ao navegador); cada resposta vira a frase certa da tela; a ficha
+        # entra nos campos com as máscaras e pergunta antes de passar por cima do
+        # que já foi digitado.
+        run: node --test tests/front/participante.test.mjs

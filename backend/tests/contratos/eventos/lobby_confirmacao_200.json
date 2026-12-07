@@ -1,0 +1,16 @@
+{
+  "pessoa": {
+    "nome": "Otávio Brandão Exemplo",
+    "email": "otavio@exemplo.invalid",
+    "telefone": "19998124470",
+    "cpf": "85433728285"
+  },
+  "empresa": {
+    "cnpj": "11417827000111",
+    "razao_social": "Metalúrgica Serra Azul Ltda"
+  },
+  "evento": {
+    "nome": "Alta Performance nos Negócios · Turma Jan/27",
+    "data": "2027-01-27"
+  }
+}

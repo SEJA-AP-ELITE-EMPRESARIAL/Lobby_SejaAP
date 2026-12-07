@@ -1871,6 +1871,217 @@ async function perguntaEliteCasais(cnpj) {
   };
 }
 
+/* ===== Participante de evento (TSK-1763) =====
+ * No passo Empresa, o consultor puxa pessoa e empresa de quem se inscreveu num
+ * evento: pelo QR do crachá ou do ingresso (celular, com a câmera) ou pelo
+ * código de 4 caracteres impresso no crachá (computador, ou o celular sem
+ * câmera). Quem fala com a plataforma de eventos é o backend do Lobby, com a
+ * chave dele: o navegador só fala com /api/eventos/… e nunca vê a chave.
+ *
+ * A regra do dono (06/12/2026): o código vale para qualquer evento, e um
+ * caractere errado cai em outra pessoa. A busca traz SÓ nome, empresa e evento,
+ * e a tela pergunta "É você?". O CPF, o e-mail, o telefone e o CNPJ chegam
+ * depois do sim (`respondeParticipante`), e preenchem os campos sem passar por
+ * cima do que já foi digitado sem perguntar (`conflitosDaFicha`). No não, nada
+ * vem e nada é preenchido.
+ *
+ * A leitura do QR usa o BarcodeDetector do navegador; sem ele (o Safari do
+ * iPhone, o Chrome do Linux), o jsQR, buscado na mesma CDN do React só quando
+ * precisa, com hash de integridade. */
+const EVENTOS_INTEGRACAO_URL = '/api/eventos/integracao';
+const EVENTOS_BUSCA_URL = '/api/eventos/participante/busca';
+const EVENTOS_CONFIRMACAO_URL = '/api/eventos/participante/confirmacao';
+const JSQR_URL = 'https://unpkg.com/jsqr@1.4.0/dist/jsQR.js';
+const JSQR_INTEGRIDADE = 'sha384-b5Ya4Bq3qCyz39m2ISh+4DxjAIljdeFwK/BsXLuj9gugaNwAcj/ia15fxNZL9Nlx';
+const MSG_NAO_ACHEI = 'Não achei esse participante.';
+const MSG_EVENTOS_FORA = 'Não deu para consultar a plataforma de eventos agora. Preencha os dados à mão.';
+const MSG_EVENTOS_DESLIGADA = 'A busca de participante de evento está desligada. Preencha os dados à mão.';
+const MSG_CONSULTA_VENCIDA = 'Essa busca não vale mais. Busque o participante de novo.';
+
+const normalizaCodigoDoCracha = (v) => String(v || '').replace(/[\s-]/g, '').toUpperCase();
+const codigoDoCrachaValido = (v) => /^[A-Z0-9]{4}$/.test(normalizaCodigoDoCracha(v));
+
+// true, false, ou null (não deu para saber: a tela mostra o campo, e a busca diz).
+async function eventosLigada() {
+  try {
+    const r = await apiFetch(EVENTOS_INTEGRACAO_URL, { cache: 'no-store' });
+    if (!r.ok) return null;
+    const d = await r.json().catch(() => ({}));
+    return typeof d.ligada === 'boolean' ? d.ligada : null;
+  } catch (e) {
+    if (fimDeSessao(e)) throw e;
+    return null;
+  }
+}
+
+// `corpo`: {codigo} ou {qr}. Devolve { tipo, ... }: 'achou' (com consulta, nome,
+// empresa e evento), 'nao_achei', 'fora', 'desligada' ou 'invalido', estes com
+// a frase da tela. Só o fim da sessão lança.
+async function buscaParticipante(corpo) {
+  let r;
+  try {
+    r = await apiFetch(EVENTOS_BUSCA_URL, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(corpo), cache: 'no-store',
+    });
+  } catch (e) {
+    if (fimDeSessao(e)) throw e;
+    return { tipo: 'fora', msg: MSG_EVENTOS_FORA };
+  }
+  const d = await r.json().catch(() => ({}));
+  if (r.ok && d && typeof d.consulta === 'string') {
+    return { tipo: 'achou', consulta: d.consulta, nome: String(d.nome || ''), empresa: String(d.empresa || ''), evento: String(d.evento || '') };
+  }
+  if (r.status === 404) return { tipo: 'nao_achei', msg: MSG_NAO_ACHEI };
+  if (r.status === 400) return { tipo: 'invalido', msg: String((d && d.erro) || 'Confira o código do crachá.') };
+  if (r.status === 429) return { tipo: 'invalido', msg: 'Muitas buscas seguidas. Espere um minuto e tente de novo.' };
+  if (r.status === 503 && d && d.motivo === 'desligada') return { tipo: 'desligada', msg: MSG_EVENTOS_DESLIGADA };
+  return { tipo: 'fora', msg: MSG_EVENTOS_FORA };
+}
+
+// O sim (devolve a ficha) ou o não (devolve null; a ficha é apagada no
+// servidor). A consulta que não vale mais lança Error com a frase da tela.
+async function respondeParticipante(consulta, confirmado) {
+  let r;
+  try {
+    r = await apiFetch(EVENTOS_CONFIRMACAO_URL, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ consulta, confirmado }), cache: 'no-store',
+    });
+  } catch (e) {
+    if (fimDeSessao(e)) throw e;
+    if (confirmado) throw new Error(MSG_EVENTOS_FORA);
+    return null;
+  }
+  if (!confirmado) return null;
+  if (r.status === 404 || r.status === 400) throw new Error(MSG_CONSULTA_VENCIDA);
+  if (r.status === 429) { const erro = new Error('Muitas confirmações seguidas. Espere um minuto e tente de novo.'); erro.espera = true; throw erro; }
+  if (!r.ok) throw new Error(MSG_EVENTOS_FORA);
+  const d = await r.json().catch(() => null);
+  if (!d || typeof d !== 'object') throw new Error(MSG_EVENTOS_FORA);
+  return d;
+}
+
+// Os campos do passo Empresa que a ficha preenche, com o rótulo de cada um. O
+// telefone é o `whatsapp` da inscrição (o backend já tira o +55). RG e as
+// perguntas da inscrição não têm campo no passo e nem chegam ao navegador.
+const CAMPOS_DO_PARTICIPANTE = [
+  ['cnpj', 'CNPJ'], ['razaoSocial', 'Razão social'], ['repNome', 'Nome do representante'],
+  ['repCpf', 'CPF'], ['repEmail', 'E-mail'], ['repTelefone', 'Telefone'],
+];
+
+// A ficha nos campos do passo, já com as máscaras. Só o que veio preenchido.
+function camposDaFicha(ficha) {
+  const p = (ficha && ficha.pessoa) || {};
+  const e = (ficha && ficha.empresa) || {};
+  const texto = (v) => (typeof v === 'string' ? v.trim() : '');
+  const valores = {
+    cnpj: texto(e.cnpj) ? maskCNPJ(texto(e.cnpj)) : '',
+    razaoSocial: texto(e.razao_social),
+    repNome: texto(p.nome),
+    repCpf: texto(p.cpf) ? maskCPF(texto(p.cpf)) : '',
+    repEmail: texto(p.email),
+    repTelefone: texto(p.telefone) ? maskPhone(texto(p.telefone)) : '',
+  };
+  return Object.fromEntries(Object.entries(valores).filter(([, v]) => v));
+}
+
+// Os campos em que já há outra coisa digitada: é o que se pergunta antes de
+// substituir. Documento e telefone comparam pelos dígitos; o resto, sem
+// diferença de espaço nem de maiúscula.
+function conflitosDaFicha(atual, novos) {
+  const igual = (k, a, b) => (['cnpj', 'repCpf', 'repTelefone'].includes(k)
+    ? onlyDigits(a) === onlyDigits(b)
+    : String(a).trim().toLowerCase() === String(b).trim().toLowerCase());
+  return CAMPOS_DO_PARTICIPANTE
+    .filter(([k]) => k in novos && String((atual && atual[k]) || '').trim() && !igual(k, atual[k], novos[k]))
+    .map(([k, rotulo]) => ({ k, rotulo }));
+}
+
+// Os dois blocos da ficha: a empresa e a pessoa. Num bloco com conflito, o
+// "Manter o digitado" não completa os vazios: o CNPJ de uma empresa não ganha a
+// razão social de outra, nem o e-mail de uma pessoa o nome e o CPF de outra.
+// Conflito só existe em campo que a ficha traz: um campo digitado que a
+// inscrição não tem (o telefone de fora do Brasil, um CNPJ que veio nulo) não
+// conta, e o consultor confere o bloco no aviso de "confira e corrija".
+const GRUPOS_DO_PARTICIPANTE = [
+  { nome: 'a empresa', campos: ['cnpj', 'razaoSocial'] },
+  { nome: 'o representante', campos: ['repNome', 'repCpf', 'repEmail', 'repTelefone'] },
+];
+const grupoDoCampo = (k) => GRUPOS_DO_PARTICIPANTE.find((g) => g.campos.includes(k));
+
+// Os blocos que o "Manter o digitado" deixa como estão (os que têm conflito).
+function gruposMantidos(conflitos) {
+  return GRUPOS_DO_PARTICIPANTE.filter((g) => conflitos.some((c) => g.campos.includes(c.k)));
+}
+
+// O que de fato entra: tudo (substituir), ou só os vazios dos blocos sem conflito.
+function camposParaPreencher(atual, novos, substituir) {
+  if (substituir) return { ...novos };
+  const mantidos = gruposMantidos(conflitosDaFicha(atual, novos));
+  return Object.fromEntries(Object.entries(novos).filter(([k]) => (
+    !mantidos.includes(grupoDoCampo(k)) && !String((atual && atual[k]) || '').trim()
+  )));
+}
+
+// A câmera faz sentido no celular e no tablet (dedo na tela, ou tela estreita).
+// No computador, o código digitado.
+function celularComCamera(janela = window) {
+  const temCamera = !!(janela.navigator && janela.navigator.mediaDevices && janela.navigator.mediaDevices.getUserMedia);
+  const dedo = !!(janela.matchMedia && janela.matchMedia('(pointer: coarse)').matches);
+  return temCamera && (dedo || janela.innerWidth <= 760);
+}
+
+let jsQRCarregando = null;
+function carregaJsQR() {
+  if (window.jsQR) return Promise.resolve(window.jsQR);
+  if (!jsQRCarregando) {
+    jsQRCarregando = new Promise((ok, falha) => {
+      const tag = document.createElement('script');
+      tag.src = JSQR_URL;
+      tag.integrity = JSQR_INTEGRIDADE;
+      tag.crossOrigin = 'anonymous';
+      tag.async = true;
+      tag.onload = () => (typeof window.jsQR === 'function' ? ok(window.jsQR) : falha(new Error('jsQR')));
+      tag.onerror = () => { jsQRCarregando = null; tag.remove(); falha(new Error('jsQR')); };
+      document.head.appendChild(tag);
+    });
+  }
+  return jsQRCarregando;
+}
+
+// Um leitor: (video) => Promise<texto do QR | null>. O BarcodeDetector quando o
+// navegador lê QR com ele; senão, o jsQR num canvas (até 640 px no lado maior).
+async function criaLeitorDeQr() {
+  if ('BarcodeDetector' in window) {
+    try {
+      const formatos = await window.BarcodeDetector.getSupportedFormats();
+      if (formatos.includes('qr_code')) {
+        const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+        return async (video) => {
+          const achados = await detector.detect(video);
+          return achados.length ? String(achados[0].rawValue || '') || null : null;
+        };
+      }
+    } catch (e) { /* cai no jsQR */ }
+  }
+  const jsQR = await carregaJsQR();
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  return async (video) => {
+    const w = video.videoWidth, h = video.videoHeight;
+    if (!w || !h) return null;
+    const escala = Math.min(1, 640 / Math.max(w, h));
+    canvas.width = Math.round(w * escala);
+    canvas.height = Math.round(h * escala);
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const achado = jsQR(img.data, img.width, img.height, { inversionAttempts: 'attemptBoth' });
+    return achado && achado.data ? achado.data : null;
+  };
+}
+/* ===== fim do participante de evento ===== */
+
 const fmt = (n) => (Number(n) || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const greeting = () => { const h = new Date().getHours(); return h < 12 ? 'Bom dia' : h < 18 ? 'Boa tarde' : 'Boa noite'; };
 
@@ -1962,6 +2173,299 @@ function Field({ id, label, value, onChange, placeholder, mask, type, inputMode,
           </button>
         )}
       </div>
+    </div>
+  );
+}
+
+/* ===== Participante de evento: a câmera e o cartão do passo Empresa (TSK-1763) =====
+ * `LeitorDeQr` abre a câmera de trás e lê até achar um QR (ou até fechar). A
+ * câmera é desligada ao sair, com ou sem leitura. `ParticipanteDoEvento` é o
+ * cartão inteiro: o botão da câmera (no celular), o código do crachá, o "É
+ * você?" e a pergunta antes de passar por cima do que já foi digitado. Quem
+ * preenche os campos é o `onPreencher` do App. */
+function LeitorDeQr({ onLido, onFalha, onFechar }) {
+  const video = useRef(null);
+  const avisos = useRef({ onLido, onFalha });
+  avisos.current = { onLido, onFalha };
+  useEffect(() => {
+    let parar = false;
+    let fluxo = null;
+    let timer = null;
+    const desliga = () => { if (fluxo) fluxo.getTracks().forEach((t) => t.stop()); fluxo = null; };
+    (async () => {
+      try {
+        fluxo = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+        if (parar) { desliga(); return; }
+        const v = video.current;
+        v.srcObject = fluxo;
+        await v.play();
+        const ler = await criaLeitorDeQr();
+        const passo = async () => {
+          if (parar) return;
+          let texto = null;
+          try { texto = await ler(v); } catch (e) { texto = null; }
+          if (parar) return;
+          if (texto) { parar = true; desliga(); avisos.current.onLido(texto); return; }
+          timer = setTimeout(passo, 200);
+        };
+        passo();
+      } catch (e) {
+        desliga();
+        if (!parar) avisos.current.onFalha(e);
+      }
+    })();
+    return () => { parar = true; clearTimeout(timer); desliga(); };
+  }, []);
+  return (
+    <div data-leitor-qr style={{ marginTop: 14 }}>
+      <div style={{ position: 'relative', width: '100%', maxWidth: 420, aspectRatio: '1 / 1', borderRadius: 12, overflow: 'hidden', background: '#000', border: '1px solid var(--border-light)' }}>
+        <video ref={video} muted playsInline autoPlay style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+        <div style={{ position: 'absolute', inset: '14%', border: '2px solid var(--primary)', borderRadius: 14, boxShadow: '0 0 0 999px rgba(0,0,0,.35)' }} />
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 10, flexWrap: 'wrap' }}>
+        <span style={{ font: '400 12.5px var(--font-secondary)', color: 'var(--text-muted)', flex: 1, minWidth: 180 }}>Aponte para o QR do crachá ou do ingresso.</span>
+        <button type="button" className="btn-ghost" onClick={onFechar} style={{ height: 38 }}>
+          <span className="ms-icon" style={{ fontSize: 18 }}>close</span>Fechar câmera
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ParticipanteDoEvento({ atual, evento, onPreencher }) {
+  // null enquanto pergunta; true, false; 'talvez' quando não deu para saber
+  // (a tela mostra o campo, e a busca diz).
+  const [ligada, setLigada] = useState(null);
+  const [codigo, setCodigo] = useState('');
+  // 'idle' | 'buscando' | 'camera' | 'confirmar' | 'respondendo' | 'perguntar'
+  const [estado, setEstado] = useState('idle');
+  const [msg, setMsg] = useState(null);          // { tom: 'erro'|'aviso'|'info', texto }
+  const [achado, setAchado] = useState(null);    // { consulta, nome, empresa, evento }
+  const [pergunta, setPergunta] = useState(null); // { campos, conflitos, evento }
+  const campoCodigo = useRef(null);
+  const montado = useRef(true);
+  // Os campos e o `onPreencher` do render MAIS RECENTE: a resposta do "Sim"
+  // chega depois, e o consultor pode ter digitado no meio. A comparação e o
+  // preenchimento são com o que está na tela quando ela chega.
+  const atualRef = useRef(atual);
+  atualRef.current = atual;
+  const onPreencherRef = useRef(onPreencher);
+  onPreencherRef.current = onPreencher;
+  const comCamera = useMemo(() => celularComCamera(), []);
+
+  useEffect(() => {
+    montado.current = true;
+    const geracao = sessaoLobby.geracao;
+    eventosLigada()
+      .then((v) => { if (montado.current && geracao === sessaoLobby.geracao) setLigada(v === null ? 'talvez' : v); })
+      .catch(() => {});
+    return () => { montado.current = false; };
+  }, []);
+
+  // A resposta de uma sessão que acabou, ou do cartão que já saiu da tela, não
+  // mexe em nada.
+  const vale = (geracao) => montado.current && geracao === sessaoLobby.geracao;
+
+  const buscar = async (corpo) => {
+    setMsg(null);
+    setEstado('buscando');
+    const geracao = sessaoLobby.geracao;
+    let res;
+    try { res = await buscaParticipante(corpo); } catch (e) { if (montado.current) setEstado('idle'); return; }
+    if (!vale(geracao)) return;
+    if (res.tipo === 'achou') {
+      setAchado(res);
+      setEstado('confirmar');
+      return;
+    }
+    setEstado('idle');
+    if (res.tipo === 'desligada') { setLigada(false); return; }
+    setMsg({ tom: res.tipo === 'fora' ? 'aviso' : 'erro', texto: res.msg });
+  };
+
+  const buscarCodigo = () => {
+    if (estado === 'buscando') return;
+    if (!codigoDoCrachaValido(codigo)) {
+      setMsg({ tom: 'erro', texto: 'O código do crachá tem 4 letras ou números.' });
+      return;
+    }
+    buscar({ codigo: normalizaCodigoDoCracha(codigo) });
+  };
+
+  const preencher = (campos, nomeDoEvento) => {
+    const nada = Object.keys(campos).length === 0;
+    // Nada a preencher (o "Manter o digitado" com conflito nos dois blocos): os
+    // campos não mudam, e a tela não diz que vieram do evento.
+    if (!nada) onPreencherRef.current(campos, nomeDoEvento);
+    setAchado(null);
+    setPergunta(null);
+    setCodigo('');
+    setEstado('idle');
+    setMsg(nada ? { tom: 'info', texto: 'Nada foi preenchido: os dados digitados ficaram como estavam.' } : null);
+  };
+
+  const responder = async (sim) => {
+    if (!achado || estado === 'respondendo') return;
+    const { consulta, evento: nomeDoEvento } = achado;
+    setMsg(null);
+    setEstado('respondendo');
+    const geracao = sessaoLobby.geracao;
+    let ficha;
+    try {
+      ficha = await respondeParticipante(consulta, sim);
+    } catch (e) {
+      if (!vale(geracao)) return;
+      if (fimDeSessao(e)) { setEstado('confirmar'); return; }
+      // O teto de confirmações: a consulta ainda vale, e o "É você?" fica.
+      if (e.espera) { setEstado('confirmar'); setMsg({ tom: 'aviso', texto: e.message }); return; }
+      setAchado(null);
+      setEstado('idle');
+      setMsg({ tom: 'erro', texto: e.message || MSG_CONSULTA_VENCIDA });
+      return;
+    }
+    if (!vale(geracao)) return;
+    if (!sim) {
+      setAchado(null);
+      setCodigo('');
+      setEstado('idle');
+      setMsg({ tom: 'info', texto: 'Nada foi preenchido. Digite o código do crachá de novo.' });
+      setTimeout(() => campoCodigo.current && campoCodigo.current.focus(), 0);
+      return;
+    }
+    const campos = camposDaFicha(ficha);
+    const evt = (ficha.evento && ficha.evento.nome) || nomeDoEvento || '';
+    const conflitos = conflitosDaFicha(atualRef.current, campos);
+    if (conflitos.length) {
+      setAchado(null);
+      setPergunta({ campos, conflitos, evento: evt });
+      setEstado('perguntar');
+      return;
+    }
+    preencher(campos, evt);
+  };
+
+  if (ligada === null) return null;
+
+  const caixa = (tom) => ({
+    display: 'flex', alignItems: 'flex-start', gap: 7, marginTop: 14, font: '500 12.5px var(--font-secondary)', padding: '7px 12px', borderRadius: 8,
+    ...(tom === 'ok' ? { color: '#4ADE80', background: 'rgba(40,167,69,.12)', border: '1px solid rgba(40,167,69,.3)' }
+      : tom === 'erro' ? { color: 'var(--danger)', background: 'rgba(220,53,69,.1)', border: '1px solid rgba(220,53,69,.35)' }
+        : tom === 'info' ? { color: 'var(--text-secondary)', background: 'var(--surface-elevated)', border: '1px solid var(--border-light)' }
+          : { color: 'var(--warning)', background: 'rgba(255,193,7,.1)', border: '1px solid rgba(255,193,7,.35)' }),
+  });
+  const icone = { ok: 'verified', erro: 'person_off', aviso: 'cloud_off', info: 'info' };
+
+  if (ligada === false) {
+    return (
+      <div className="card" data-participante-evento style={{ marginBottom: 18, padding: '14px 22px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, font: '400 12.5px var(--font-secondary)', color: 'var(--text-muted)' }}>
+          <span className="ms-icon" style={{ fontSize: 17 }}>badge</span>{MSG_EVENTOS_DESLIGADA}
+        </div>
+      </div>
+    );
+  }
+
+  const ocupado = estado === 'buscando' || estado === 'respondendo';
+  return (
+    <div className="card" data-participante-evento style={{ marginBottom: 18 }}>
+      <div className="sec-title" style={{ marginBottom: 6 }}>Participante de evento</div>
+      <p style={{ font: '400 12.5px var(--font-secondary)', color: 'var(--text-muted)', margin: '0 0 14px' }}>
+        {comCamera
+          ? 'Leia o QR do crachá ou do ingresso, ou digite o código impresso no crachá, para puxar os dados da inscrição.'
+          : 'Digite o código impresso no crachá para puxar os dados da inscrição.'}
+      </p>
+
+      {estado !== 'confirmar' && estado !== 'respondendo' && estado !== 'perguntar' && (
+        <>
+          {comCamera && estado !== 'camera' && (
+            <button type="button" className="btn-prim" onClick={() => { setMsg(null); setEstado('camera'); }} disabled={ocupado}
+              style={{ width: '100%', justifyContent: 'center', marginBottom: 14 }}>
+              <span className="ms-icon" style={{ fontSize: 18 }}>qr_code_scanner</span>Ler crachá do evento
+            </button>
+          )}
+          {estado === 'camera' && (
+            <LeitorDeQr
+              onLido={(texto) => buscar({ qr: texto })}
+              onFalha={() => { setEstado('idle'); setMsg({ tom: 'aviso', texto: 'Não deu para usar a câmera. Digite o código do crachá.' }); }}
+              onFechar={() => setEstado('idle')} />
+          )}
+          <div style={{ display: 'flex', gap: 12, alignItems: 'flex-end', flexWrap: 'wrap', marginTop: estado === 'camera' ? 14 : 0 }}>
+            <div style={{ flex: 1, minWidth: 160 }}>
+              <label className="lbl" htmlFor="ev-codigo">Código do crachá</label>
+              <input id="ev-codigo" ref={campoCodigo} className="inp lg" value={codigo} placeholder="Ex.: K7XM" maxLength={9}
+                autoComplete="off" autoCapitalize="characters" spellCheck={false}
+                style={{ textTransform: 'uppercase', letterSpacing: '.12em' }}
+                onChange={(e) => { setCodigo(e.target.value); if (msg && msg.tom === 'erro') setMsg(null); }}
+                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); buscarCodigo(); } }} />
+            </div>
+            <button type="button" className="btn-ghost" onClick={buscarCodigo} disabled={ocupado} style={{ height: 46 }}>
+              {estado === 'buscando' ? <span className="ms-icon rot" style={{ fontSize: 18 }}>progress_activity</span> : <span className="ms-icon" style={{ fontSize: 18 }}>search</span>}
+              {estado === 'buscando' ? 'Buscando…' : 'Buscar'}
+            </button>
+          </div>
+        </>
+      )}
+
+      {(estado === 'confirmar' || estado === 'respondendo') && achado && (
+        <div data-e-voce style={{ padding: 18, borderRadius: 12, background: 'var(--primary-subtle)', border: '1px solid rgba(199,164,68,.4)' }}>
+          <div style={{ font: '700 20px var(--font-primary)', color: 'var(--text)', marginBottom: 12 }}>É você?</div>
+          <div style={{ display: 'grid', gap: 8, marginBottom: 14 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, font: '600 16px var(--font-primary)', color: 'var(--text)' }}>
+              <span className="ms-icon" style={{ fontSize: 19, color: 'var(--primary)' }}>person</span>{achado.nome || '—'}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, font: '400 14px var(--font-secondary)', color: 'var(--text-secondary)' }}>
+              <span className="ms-icon" style={{ fontSize: 19, color: 'var(--primary)' }}>apartment</span>{achado.empresa || 'Sem empresa na inscrição'}
+            </div>
+            {achado.evento && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, font: '400 13px var(--font-secondary)', color: 'var(--text-muted)' }}>
+                <span className="ms-icon" style={{ fontSize: 19, color: 'var(--primary)' }}>event</span>{achado.evento}
+              </div>
+            )}
+          </div>
+          <p style={{ font: '400 12px var(--font-secondary)', color: 'var(--text-muted)', margin: '0 0 14px' }}>
+            Mostre ao participante. CPF, e-mail, telefone e CNPJ só são preenchidos depois que ele confirmar.
+          </p>
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+            <button type="button" className="btn-prim" onClick={() => responder(true)} disabled={estado === 'respondendo'}>
+              {estado === 'respondendo' ? <span className="spin" /> : <span className="ms-icon" style={{ fontSize: 18 }}>check</span>}Sim, sou eu
+            </button>
+            <button type="button" className="btn-ghost" onClick={() => responder(false)} disabled={estado === 'respondendo'}>
+              <span className="ms-icon" style={{ fontSize: 18 }}>close</span>Não sou eu
+            </button>
+          </div>
+        </div>
+      )}
+
+      {estado === 'perguntar' && pergunta && (
+        <div data-substituir style={{ padding: 18, borderRadius: 12, background: 'rgba(255,193,7,.08)', border: '1px solid rgba(255,193,7,.35)' }}>
+          <div style={{ font: '600 15px var(--font-primary)', color: 'var(--text)', marginBottom: 6 }}>Já há dados digitados</div>
+          <p style={{ font: '400 13px var(--font-secondary)', color: 'var(--text-secondary)', margin: '0 0 14px' }}>
+            A inscrição traz outro valor para: <strong>{pergunta.conflitos.map((c) => c.rotulo).join(', ')}</strong>. Substituir pelo da inscrição?
+            {pergunta.conflitos.some((c) => c.k === 'cnpj') && ' Substituindo o CNPJ, o endereço e a inscrição estadual digitados saem, e vêm da Receita pelo CNPJ da inscrição.'}
+            {' '}Mantendo o digitado, {gruposMantidos(pergunta.conflitos).map((g) => g.nome).join(' e ')} {gruposMantidos(pergunta.conflitos).length > 1 ? 'ficam como estão' : 'fica como está'}.
+          </p>
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+            <button type="button" className="btn-prim" onClick={() => preencher(camposParaPreencher(atualRef.current, pergunta.campos, true), pergunta.evento)}>
+              <span className="ms-icon" style={{ fontSize: 18 }}>published_with_changes</span>Substituir
+            </button>
+            <button type="button" className="btn-ghost" onClick={() => preencher(camposParaPreencher(atualRef.current, pergunta.campos, false), pergunta.evento)}>
+              Manter o digitado
+            </button>
+          </div>
+        </div>
+      )}
+
+      {msg && (
+        <div data-aviso-participante style={caixa(msg.tom)}>
+          <span className="ms-icon" style={{ fontSize: 16 }}>{icone[msg.tom]}</span><span>{msg.texto}</span>
+        </div>
+      )}
+      {evento && !msg && estado === 'idle' && (
+        <div data-evento-preenchido style={caixa('ok')}>
+          <span className="ms-icon" style={{ fontSize: 16 }}>event_available</span>
+          <span>Dados da inscrição em <strong>{evento}</strong> preenchidos abaixo. Confira com o participante e corrija o que precisar.</span>
+        </div>
+      )}
     </div>
   );
 }
@@ -2432,6 +2936,9 @@ function App({ motivoAoAbrir }) {
     cnpj: '', cnpjStatus: 'idle', cnpjErr: '',
     razaoSocial: '', inscricaoEstadual: '', endereco: '', numero: '', complemento: '', bairro: '', cidade: '', estado: '', cep: '', cepStatus: 'idle',
     repNome: '', repNascimento: '', repCpf: '', repMesmoEndereco: true, repEndereco: '', repEmail: '', repTelefone: '',
+    // O evento de onde vieram os dados do passo Empresa, quando vieram de um
+    // participante (TSK-1763): só o nome, para a tela mostrar a origem.
+    evEvento: '',
     priceEdit: false, unitValue: 0, editMode: false, entradaForma: 'pix', entradaValor: 0, entradaData: '', vendaData: '', parcelas: [],
     omie: true, conecta: true, d4: true, showDivergencia: false, showEqualizar: false, equalizarValor: 0,
     observacao: '',
@@ -2730,16 +3237,26 @@ function App({ motivoAoAbrir }) {
   // ----- CNPJ (webhook real) -----
   // O webhook é do n8n, direto do navegador: antes dele, a sessão ainda vale?
   // (`confereSessao`, TSK-1513). Só o 401 barra, e aí quem cuida é o login.
-  const validateCnpj = async () => {
-    if (!isCNPJ(s.cnpj) || s.cnpjStatus === 'loading') { if (!isCNPJ(s.cnpj)) patch({ cnpjStatus: 'error', cnpjErr: 'CNPJ inválido' }); return; }
+  // `cnpjDado`: o CNPJ que acabou de entrar sem passar pelo estado ainda (o do
+  // participante de evento, TSK-1763). Sem ele (o clique, o Enter), o do campo.
+  //
+  // A resposta só entra se o CNPJ do campo ainda for o perguntado: o CNPJ que
+  // muda com uma busca no ar (redigitado, ou trocado pelo do participante) não
+  // recebe a razão social e o endereço do anterior. Por isso o CNPJ dado não
+  // espera a busca no ar: a dele é outra.
+  const validateCnpj = async (cnpjDado) => {
+    const dado = typeof cnpjDado === 'string';
+    const cnpj = dado ? cnpjDado : s.cnpj;
+    if (!isCNPJ(cnpj) || (!dado && s.cnpjStatus === 'loading')) { if (!isCNPJ(cnpj)) patch({ cnpjStatus: 'error', cnpjErr: 'CNPJ inválido' }); return; }
+    const aindaEle = (d) => onlyDigits(d.cnpj) === onlyDigits(cnpj);
     patch({ cnpjStatus: 'loading', cnpjErr: '' });
     const geracao = sessaoLobby.geracao;
     try {
       await confereSessao();
-      const r = await fetchCnpj(s.cnpj);
+      const r = await fetchCnpj(cnpj);
       // A resposta de uma sessão que já acabou não preenche a tela de ninguém.
       if (geracao !== sessaoLobby.geracao) return;
-      patch((d) => ({
+      patch((d) => (!aindaEle(d) ? {} : {
         cnpjStatus: 'done',
         razaoSocial: r.razaoSocial || d.razaoSocial,
         inscricaoEstadual: r.inscricaoEstadual || d.inscricaoEstadual,
@@ -2751,8 +3268,31 @@ function App({ motivoAoAbrir }) {
       // "Buscando…", e a resposta não preenche a tela de ninguém.
       if (fimDeSessao(e) || geracao !== sessaoLobby.geracao) return;
       // Permite preenchimento manual mesmo se a consulta falhar.
-      patch({ cnpjStatus: 'manual', cnpjErr: 'Não foi possível consultar. Preencha manualmente.' });
+      patch((d) => (!aindaEle(d) ? {} : { cnpjStatus: 'manual', cnpjErr: 'Não foi possível consultar. Preencha manualmente.' }));
     }
+  };
+
+  // ----- Participante de evento (TSK-1763) -----
+  // A ficha confirmada pelo participante entra nos campos do passo Empresa (o
+  // `ParticipanteDoEvento` já perguntou antes de passar por cima do que estava
+  // digitado). O CNPJ novo segue para a mesma busca do n8n de quem digita.
+  //
+  // Trocar um CNPJ que já estava no campo por outro é trocar de empresa: o
+  // endereço e a inscrição estadual da anterior saem (a busca do CNPJ novo os
+  // traz; se ela falhar, ficam vazios para digitar), e não ficam ao lado do
+  // CNPJ de outra empresa. O `ParticipanteDoEvento` avisa isso na pergunta.
+  const preencheParticipante = (campos, evento) => {
+    const cnpjNovo = campos.cnpj && onlyDigits(campos.cnpj) !== onlyDigits(s.cnpj) ? campos.cnpj : null;
+    const trocouDeEmpresa = !!cnpjNovo && onlyDigits(s.cnpj).length > 0;
+    patch({
+      ...(trocouDeEmpresa ? {
+        razaoSocial: '', inscricaoEstadual: '', endereco: '', numero: '', complemento: '', bairro: '', cidade: '', estado: '', cep: '', cepStatus: 'idle',
+      } : {}),
+      ...campos,
+      evEvento: evento || '',
+      ...(cnpjNovo ? { cnpjStatus: 'idle', cnpjErr: '', casEliteAMao: '', casAviso: '' } : {}),
+    });
+    if (cnpjNovo && isCNPJ(cnpjNovo)) validateCnpj(cnpjNovo);
   };
 
   // ----- CEP (webhook real) -----
@@ -3758,7 +4298,7 @@ function App({ motivoAoAbrir }) {
     screen: 'lobby', step: 0, catId: null, product: null,
     cnpj: '', cnpjStatus: 'idle', cnpjErr: '',
     razaoSocial: '', inscricaoEstadual: '', endereco: '', numero: '', complemento: '', bairro: '', cidade: '', estado: '', cep: '', cepStatus: 'idle',
-    repNome: '', repNascimento: '', repCpf: '', repMesmoEndereco: true, repEndereco: '', repEmail: '', repTelefone: '',
+    repNome: '', repNascimento: '', repCpf: '', repMesmoEndereco: true, repEndereco: '', repEmail: '', repTelefone: '', evEvento: '',
     priceEdit: false, unitValue: 0, editMode: false, entradaForma: 'pix', entradaValor: 0, entradaData: '', vendaData: '', parcelas: [],
     omie: true, conecta: true, d4: true, showDivergencia: false, showEqualizar: false, equalizarValor: 0, observacao: '', departamento: '', departamentoAviso: '',
     categoriaFin: '', categoriaFinAviso: '',
@@ -4239,13 +4779,17 @@ function App({ motivoAoAbrir }) {
           <p style={{ font: '400 14px var(--font-secondary)', color: 'var(--text-muted)', margin: 0 }}>Informe o CNPJ para buscar os dados da empresa automaticamente.</p>
         </div>
 
+        {/* Participante de evento (TSK-1763): o QR do crachá ou o código */}
+        <ParticipanteDoEvento key={atendimento.current} evento={s.evEvento} onPreencher={preencheParticipante}
+          atual={{ cnpj: s.cnpj, razaoSocial: s.razaoSocial, repNome: s.repNome, repCpf: s.repCpf, repEmail: s.repEmail, repTelefone: s.repTelefone }} />
+
         {/* CNPJ */}
         <div className="card" style={{ marginBottom: 18 }}>
           <div className="sec-title" style={{ marginBottom: 14 }}>Identificação</div>
           <div style={{ display: 'flex', gap: 12, alignItems: 'flex-end', flexWrap: 'wrap' }}>
             <div style={{ flex: 1, minWidth: 220 }}>
-              <label className="lbl">CNPJ</label>
-              <input className="inp lg" value={s.cnpj} placeholder="00.000.000/0000-00" inputMode="numeric"
+              <label className="lbl" htmlFor="emp-cnpj">CNPJ</label>
+              <input id="emp-cnpj" className="inp lg" value={s.cnpj} placeholder="00.000.000/0000-00" inputMode="numeric"
                 onChange={(e) => onField('cnpj', e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') validateCnpj(); }} />
             </div>
             <button className="btn-prim" onClick={validateCnpj} disabled={s.cnpjStatus === 'loading'} style={{ height: 46 }}>
@@ -4269,7 +4813,7 @@ function App({ motivoAoAbrir }) {
         <div className="card" style={{ marginBottom: 18 }}>
           <div className="sec-title" style={{ marginBottom: 16 }}>Dados da empresa</div>
           <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 14 }}>
-            <Field span={2} label="Razão social" required value={s.razaoSocial} onChange={(v) => onField('razaoSocial', v)} placeholder="Nome registrado da empresa" />
+            <Field id="emp-razao" span={2} label="Razão social" required value={s.razaoSocial} onChange={(v) => onField('razaoSocial', v)} placeholder="Nome registrado da empresa" />
             <Field label="Inscrição estadual" optional value={s.inscricaoEstadual} onChange={(v) => onField('inscricaoEstadual', v)} placeholder="Número ou ISENTO" />
             <Field label="CEP" required value={s.cep} onChange={(v) => onField('cep', v)} mask={maskCEP} placeholder="00000-000" inputMode="numeric"
               action={{ icon: 'search', label: 'Buscar endereço pelo CEP', onClick: validateCep, loading: s.cepStatus === 'loading', disabled: !isCEP(s.cep) || s.cepStatus === 'loading' }} />
@@ -4286,11 +4830,11 @@ function App({ motivoAoAbrir }) {
         <div className="card">
           <div className="sec-title" style={{ marginBottom: 16 }}>Representante</div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 14 }}>
-            <Field span={2} label="Nome completo" required value={s.repNome} onChange={(v) => onField('repNome', v)} placeholder="Nome do representante" />
+            <Field id="rep-nome" span={2} label="Nome completo" required value={s.repNome} onChange={(v) => onField('repNome', v)} placeholder="Nome do representante" />
             <Field label="Data de nascimento" type="date" value={s.repNascimento} onChange={(v) => onField('repNascimento', v)} />
-            <Field label="CPF" optional value={s.repCpf} onChange={(v) => onField('repCpf', v)} mask={maskCPF} placeholder="000.000.000-00" inputMode="numeric" />
-            <Field label="E-mail" required type="email" value={s.repEmail} onChange={(v) => onField('repEmail', v)} placeholder="email@empresa.com.br" />
-            <Field label="Telefone" required value={s.repTelefone} onChange={(v) => onField('repTelefone', v)} mask={maskPhone} placeholder="(00) 00000-0000" inputMode="tel" />
+            <Field id="rep-cpf" label="CPF" optional value={s.repCpf} onChange={(v) => onField('repCpf', v)} mask={maskCPF} placeholder="000.000.000-00" inputMode="numeric" />
+            <Field id="rep-email" label="E-mail" required type="email" value={s.repEmail} onChange={(v) => onField('repEmail', v)} placeholder="email@empresa.com.br" />
+            <Field id="rep-telefone" label="Telefone" required value={s.repTelefone} onChange={(v) => onField('repTelefone', v)} mask={maskPhone} placeholder="(00) 00000-0000" inputMode="tel" />
           </div>
           <label style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 16, cursor: 'pointer', font: '400 13px var(--font-secondary)', color: 'var(--text-secondary)' }}>
             <input type="checkbox" checked={s.repMesmoEndereco} onChange={(e) => patch({ repMesmoEndereco: e.target.checked })} style={{ width: 18, height: 18, accentColor: 'var(--primary)', cursor: 'pointer' }} />

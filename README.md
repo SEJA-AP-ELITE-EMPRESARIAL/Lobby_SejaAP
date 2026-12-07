@@ -463,6 +463,83 @@ n8n ──POST /api/venda/validar──► Lobby: valor fora dos dois → recusa
   abaixo). Em 25/11/2026 o fluxo do n8n ainda não estava ativo: ver o RUNBOOK,
   *Casais de Alta Performance*, antes de publicar.
 
+### Participante de evento no passo Empresa: o QR do crachá ou o código (TSK-1763)
+
+No evento, a venda precisa ser rápida, e quem compra já deixou pessoa e empresa na
+inscrição. No passo **Empresa** (Elite e produtos de tabela), o cartão
+**"Participante de evento"** puxa esses dados da Plataforma de Eventos:
+
+- **no celular** (dedo na tela, ou até 760 px), o botão **"Ler crachá do evento"**
+  abre a câmera de trás e lê o QR do crachá ou do ingresso. Lê com o
+  `BarcodeDetector` do navegador; sem ele (Safari do iPhone, Chrome do Linux), com o
+  **jsQR 1.4.0**, baixado da unpkg (a CDN do React) só quando precisa, com hash de
+  integridade (`JSQR_URL` e `JSQR_INTEGRIDADE`). A câmera precisa de HTTPS;
+- **em todo aparelho**, o campo **"Código do crachá"** (4 letras ou números, sem
+  diferença de maiúscula; espaço e hífen são aceitos) com o **Buscar**. É o caminho
+  do computador, e o do celular sem câmera.
+
+**A confirmação antes dos documentos** (decisão do dono, 06/12/2026). O código vale
+para qualquer evento e data, e um caractere errado pode cair em outra pessoa. Por
+isso a busca mostra **só o nome, a empresa (razão social) e o evento**, com **"É
+você?"**. O CPF, o e-mail, o telefone e o CNPJ só chegam ao navegador depois do
+**"Sim, sou eu"**; no **"Não sou eu"**, nada vem, nada é preenchido e o código volta
+a ser digitado.
+
+```text
+index.html ──POST /api/eventos/participante/busca {codigo | qr} (sessão)──► Lobby ──POST /api/integracoes/lobby/participante/──► Plataforma
+   ◄── {consulta, nome, empresa, evento, validade}                         (Bearer LOBBY_INTEGRACAO_CHAVE)   (TSK-1762)
+                                                     a ficha espera o sim no Redis, 10 min
+index.html ──POST /api/eventos/participante/confirmacao {consulta, confirmado}──► Lobby
+   ◄── sim: {pessoa {nome, email, telefone, cpf}, empresa {cnpj, razao_social}, evento}   não: 204
+```
+
+- **O navegador nunca fala com a plataforma nem vê a chave.** Quem pergunta é o
+  backend (`apps/eventos/plataforma.py`), com `User-Agent` próprio, o token ou o
+  código no corpo, sem seguir redirecionamento, em https e com teto de 5 s. O token
+  do QR também libera a vaga no evento: passa pelo backend só para ir à plataforma,
+  e não é guardado, mostrado nem posto em log. Do link do ingresso
+  (`https://eventos.sejaap.com.br/ingresso/<token>`) vai só o token; um QR que não é
+  de ingresso nem vai à plataforma.
+- **A `consulta`** é um identificador opaco (32 bytes aleatórios) que vale **10
+  minutos**, **só para quem buscou** e **uma vez só** (o sim e o não a gastam; a de
+  outra pessoa é recusada sem ser gasta). Vencida, usada, de outra pessoa ou
+  inventada: a mesma resposta.
+- **Onde a ficha espera o sim:** no cache `pendencias`, o Redis do Lobby
+  (`LOBBY_REDIS_URL`), o mesmo para os 3 workers do gunicorn. Com prazo, nunca em
+  tabela nem em log, e a chave é o sha256 da `consulta`. Guarda só o que o passo
+  preenche: o RG e as perguntas da inscrição não entram (o passo não tem campo para
+  eles). Redis fora: a busca avisa como a plataforma fora. Sem `LOBBY_REDIS_URL` o
+  cache é por processo, o que só serve para rodar local com um processo.
+- **O preenchimento:** CNPJ e razão social (empresa); nome, CPF, e-mail e telefone
+  (representante; o telefone é o `whatsapp` da inscrição sem o +55, e número de fora
+  do Brasil fica de fora). Campo que já tinha outra coisa digitada não é trocado sem
+  perguntar ("Substituir" ou "Manter o digitado"). O "Manter o digitado" deixa
+  inteiro o bloco que tem conflito (a empresa, ou o representante): o CNPJ de uma
+  empresa não ganha a razão social de outra. O CNPJ novo segue para a busca do n8n,
+  como se tivesse sido digitado; trocar um CNPJ que já estava no campo apaga o
+  endereço e a inscrição estadual da empresa anterior, que vêm de novo da Receita
+  (se a busca falhar, ficam vazios para digitar). O cartão mostra de qual evento
+  vieram os dados. Tudo segue editável.
+- **Não achou:** "Não achei esse participante.", sem detalhe. **Plataforma fora**
+  (tempo esgotado, 5xx, 429, chave recusada): o aviso no cartão, e o consultor
+  digita à mão. Depois de uma falha, ninguém pergunta por 30 s (ou o `Retry-After`
+  do 429, até 5 min): com 3 workers síncronos, uma plataforma pendurada prenderia o
+  backend.
+- **Só com login** (`JWTRevalidado` declarado nas três rotas: sem sessão, 401 sem
+  chamar a plataforma) e com **teto por pessoa**: `LOBBY_RATE_EVENTOS_BUSCA` e
+  `LOBBY_RATE_EVENTOS_CONFIRMACAO`, 20/min cada (a plataforma limita a 60/min para o
+  Lobby inteiro).
+- **No log**, só "consulta do participante: achou / não achou" e o motivo de uma
+  falha. Nem token, nem código, nem chave, nem dado da pessoa.
+- **Desligada** (sem `LOBBY_INTEGRACAO_CHAVE`): o cartão mostra só o aviso, e
+  ninguém chama a plataforma (`GET /api/eventos/integracao` diz `{"ligada": false}`).
+- **O contrato** da plataforma está versionado em `backend/tests/contratos/eventos/`
+  (o 200, os erros e as duas respostas do Lobby), e é com ele que a plataforma falsa
+  dos testes (`apps/eventos/para_testes.py`) e a do e2e
+  (`tests/e2e/apoio/eventos_falso.py`) respondem. O e2e
+  (`tests/e2e/rodar-e2e.sh participante.spec.mjs`) lê o QR com a câmera falsa do
+  Chromium, a 390 px, e digita o código a 1366 px.
+
 ### Administração pelo Conecta (TSK-1059)
 
 A tela de administração do Lobby passa a morar no Conecta (Admin Lobby, TSK-1060).
@@ -766,6 +843,10 @@ Cloudflare (proxied, Full strict)
   Variáveis novas no `lobby.env`: `LOBBY_REDIS_SENHA` e `LOBBY_REDIS_URL`; os
   `LOBBY_RATE_*` das rotas do consultor foram triplicados para manter o teto real
   de antes. Ordem do primeiro deploy e caminho de volta: RUNBOOK, "Redis do Lobby".
+- **Plataforma de Eventos (TSK-1763):** `LOBBY_INTEGRACAO_CHAVE` (a chave que a
+  plataforma deu ao Lobby; vazia, o participante de evento fica desligado) e
+  `EVENTOS_API_URL` (`https://eventos.sejaap.com.br` se ausente). O backend precisa
+  sair para a internet em https até a plataforma. Sem migration.
 - **Migrations não rodam sozinhas.** Aplique à mão antes de trocar o container, como
   nos outros apps da casa.
 
