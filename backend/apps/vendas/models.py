@@ -83,6 +83,10 @@ class ComprovanteVenda(models.Model):
         # Empresarial: na PJ, do Conecta, conferido aqui no servidor — ou, com
         # ele sem resposta também para o servidor, do consultor (TSK-1640).
         CASAIS = "casais", "Casais de Alta Performance (valor fixo)"
+        # O Eliteens (TSK-1840). Valor livre, digitado pelo consultor, como na
+        # APN: o que ele atesta é o total e a forma de pagar (modalidade, forma,
+        # parcelas e o valor de cada uma), coerentes entre si.
+        ELITEENS = "eliteens", "Eliteens (valor livre)"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     protocolo = models.CharField(

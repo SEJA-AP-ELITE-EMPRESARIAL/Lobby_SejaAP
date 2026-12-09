@@ -168,7 +168,8 @@ class CasaisNoCatalogoTest(TestCase):
             self.assertNotIn(campo, produto)
 
     def test_vem_depois_do_recrutamento_e_selecao(self):
-        self.assertEqual(list(self._produtos()), ["recrutamento-selecao", SLUG])
+        # Desde a TSK-1840 o Eliteens vem depois dele (`tests_eliteens`).
+        self.assertEqual(list(self._produtos())[:2], ["recrutamento-selecao", SLUG])
 
     def test_o_banco_recusa_preco_no_casais(self):
         produto = Produto.objects.get(slug=SLUG)

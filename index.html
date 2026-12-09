@@ -1388,18 +1388,18 @@ function normalizePixResponse(raw) {
  *  de produtos, e só depois pede os dados de quem contrata (ver
  *  `stepsDoFluxo`).
  *
- *  `flow` num PRODUTO ('dh', 'dh_avaliacao' e 'casais') quer dizer que ele não
- *  tem preço de tabela: o consultor cai num formulário próprio e os valores
- *  saem de lá. É por isso que o Recrutamento e Seleção, o DH - Avaliação e o
- *  Casais de Alta Performance aparecem aqui sem `price` — a ausência é o
- *  contrato, não esquecimento.
+ *  `flow` num PRODUTO ('dh', 'dh_avaliacao', 'casais' e 'eliteens') quer dizer
+ *  que ele não tem preço de tabela: o consultor cai num formulário próprio e os
+ *  valores saem de lá. É por isso que o Recrutamento e Seleção, o DH -
+ *  Avaliação, o Casais de Alta Performance e o Eliteens aparecem aqui sem
+ *  `price` — a ausência é o contrato, não esquecimento.
  * ========================================================================== */
 let CATS = [
   // Gerado por `manage.py exportar_cats_do_front`. Ativas: Elite (planos de
   // tabela), APN (fluxo próprio de categoria) e Produtos (com o Recrutamento e
-  // Seleção, o DH - Avaliação e o Casais de Alta Performance, os três de fluxo
-  // próprio de produto, e começando pela escolha do produto). Treinamentos fica
-  // "Em implementação" (locked) e sem produtos.
+  // Seleção, o DH - Avaliação, o Casais de Alta Performance e o Eliteens, os
+  // quatro de fluxo próprio de produto, e começando pela escolha do produto).
+  // Treinamentos fica "Em implementação" (locked) e sem produtos.
   { id: 'elite', name: 'Elite', icon: 'diamond', color: 'purple',
     desc: 'Consultoria individual contínua — os planos Elite da Seja AP.',
     products: [
@@ -1422,6 +1422,7 @@ let CATS = [
       { id: 'recrutamento-selecao', name: 'Recrutamento e Seleção', sigla: 'RES', desc: 'Processo seletivo conduzido pela Seja AP, vaga a vaga', duration: 'por vaga', flow: 'dh', icon: 'person_search' },
       { id: 'avaliacoes', name: 'DH - Avaliação', sigla: 'LBA', desc: 'Avaliação de perfil e chaves para recrutamento', duration: '1', flow: 'dh_avaliacao', icon: 'workspace_premium' },
       { id: 'casais-alta-performance', name: 'Casais de Alta Performance', sigla: 'CAP', desc: 'Programa para o casal — um contrato, dois participantes', duration: 'por casal', flow: 'casais', icon: 'diversity_1' },
+      { id: 'eliteens', name: 'Eliteens', sigla: 'ELT', desc: 'Programa para jovens — o responsável contrata, o jovem participa', duration: 'por participante', flow: 'eliteens', icon: 'escalator_warning' },
     ] },
 ];
 const COLORS = {
