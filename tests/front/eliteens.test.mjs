@@ -280,6 +280,14 @@ test('pagamento: o valor total, a forma, o dia (só parcelado) e o vencimento', 
   assert.deepEqual(lobby.faltasDoPagamentoEliteens(venda({ eltForma: 'pix', eltDiaVencimento: '', eltPrimeiroVencimento: '' })),
     ['a data de vencimento']);
   assert.deepEqual(lobby.faltasDoPagamentoEliteens(venda({ eltDiaVencimento: '29' })), ['o dia de vencimento das parcelas']);
+  // O total tem de caber nas parcelas: 10 de R$ 0,01 passam de R$ 0,06.
+  assert.deepEqual(lobby.faltasDoPagamentoEliteens(venda({ eltValor: 0.06, eltParcelas: 10 })),
+    ['um valor total que se divida em 10 parcelas maiores que zero']);
+  assert.deepEqual(lobby.faltasDoPagamentoEliteens(venda({ eltValor: 0.01, eltParcelas: 12 })),
+    ['um valor total que se divida em 12 parcelas maiores que zero']);
+  assert.deepEqual(lobby.faltasDoPagamentoEliteens(venda({ eltValor: 0.10, eltParcelas: 10 })), []);
+  // À vista, qualquer total positivo cabe.
+  assert.deepEqual(lobby.faltasDoPagamentoEliteens(venda({ eltForma: 'pix', eltValor: 0.01 })), []);
 });
 
 test('o que o servidor assina sai do payload: o total e a forma de pagar, sem pessoa nem turma', () => {

@@ -496,3 +496,38 @@ test('celular (390 px): endereço próprio do participante, RG, Instagram "Sim" 
     await contexto.close();
   }
 });
+
+test('a resposta do CEP antigo não passa por cima do endereço do CEP novo', async ({ page }) => {
+  await n8nFalso(page);
+  // A busca do 88010-400 fica presa aqui até o teste soltar; as outras seguem
+  // para o n8n falso. A rota registrada por último é a que responde primeiro.
+  let soltar;
+  const solta = new Promise((ok) => { soltar = ok; });
+  await page.route('https://n8n.sejaap.com.br/webhook/busca-cep', async (route) => {
+    const pedido = route.request();
+    if (pedido.method() === 'POST' && String((pedido.postDataJSON() || {}).cep).replace(/\D/g, '') === '88010400') {
+      await solta;
+    }
+    return route.fallback();
+  });
+  await entrar(page);
+  await abrirEliteens(page);
+
+  await page.locator('#elt-cep').fill('88010400');
+  await page.getByRole('button', { name: 'Buscar endereço pelo CEP', exact: true }).click();
+  // Com a busca no ar, o consultor troca o CEP e busca o novo.
+  await page.locator('#elt-cep').fill('88015200');
+  await page.getByRole('button', { name: 'Buscar endereço pelo CEP', exact: true }).click();
+  await expect(page.locator('#elt-logradouro')).toHaveValue('Rua Felipe Schmidt');
+  await page.locator('#elt-numero').fill('45');
+
+  // A resposta do antigo chega agora: fica de fora.
+  const antiga = page.waitForEvent('requestfinished', (r) => r.url().includes('/webhook/busca-cep')
+    && String((r.postDataJSON() || {}).cep).replace(/\D/g, '') === '88010400');
+  soltar();
+  await antiga;
+  await page.waitForTimeout(500);
+  await expect(page.locator('#elt-logradouro')).toHaveValue('Rua Felipe Schmidt');
+  await expect(page.locator('#elt-cep')).toHaveValue('88015-200');
+  await expect(page.locator('#elt-numero')).toHaveValue('45');
+});

@@ -138,6 +138,18 @@ class EmissaoTest(Base):
         ComprovanteVenda.objects.all().delete()
         self.assertAssina(venda_eliteens(total=4.35, parcelas=2, valor_parcela=2.17))
 
+    def test_cada_parcela_maior_que_zero_e_a_ultima_tambem(self):
+        # 10 de R$ 0,01 passam de R$ 0,06; a folga não deixa passar parcela
+        # zerada nem negativa de um total ínfimo.
+        for total, parcelas, parcela in ((0.06, 10, 0.01), (0.01, 12, 0), (0.01, 12, -0.01)):
+            with self.subTest(total=total, parcelas=parcelas, parcela=parcela):
+                self.assertRecusa(
+                    venda_eliteens(total=total, parcelas=parcelas, valor_parcela=parcela),
+                    f"não se divide em {parcelas} parcelas maiores que zero",
+                )
+        # R$ 0,10 em 10× cabe: 10 de R$ 0,01.
+        self.assertAssina(venda_eliteens(total=0.10, parcelas=10, valor_parcela=0.01))
+
     def test_a_vista_a_parcela_e_o_total_sem_folga(self):
         # Sem divisão não há ponto flutuante a absorver: o contrato diz
         # `valor_parcela` = total, e um centavo a menos é recusado.

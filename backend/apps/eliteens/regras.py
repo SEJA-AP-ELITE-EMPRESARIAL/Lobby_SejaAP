@@ -73,4 +73,9 @@ def problema_do_pagamento(total: Decimal, modalidade: str, forma: str, parcelas:
     if abs(valor_parcela - esperado) > TOLERANCIA:
         reais = "R$ " + f"{esperado:.2f}".replace(".", ",")
         return f"O valor da parcela não confere com o total dividido pelas parcelas ({reais})."
+    # Cada parcela maior que zero, e a última (o total menos as outras) também:
+    # R$ 0,06 em 10× daria 10 de R$ 0,01, mais que o total; e a folga de um
+    # centavo deixaria passar a parcela negativa de um total ínfimo.
+    if valor_parcela <= 0 or total - valor_parcela * (parcelas - 1) <= 0:
+        return f"O valor total não se divide em {parcelas} parcelas maiores que zero."
     return None

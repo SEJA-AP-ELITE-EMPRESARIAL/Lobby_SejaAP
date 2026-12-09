@@ -1987,6 +1987,14 @@ const modalidadeDoEliteens = (d) => (parcelasDoEliteens(d) > 1 ? 'parcelada' : '
 // Total ÷ parcelas, no centavo: o `round2` do Casais (`casValorParcela`) e do
 // cronograma do Elite. À vista, o próprio total.
 const valorDaParcelaEliteens = (total, parcelas) => round2(total / Math.max(1, parcelas));
+// O total cabe nas parcelas: cada uma maior que zero, e a última (o total menos
+// as outras, onde fica a diferença do arredondamento) também. R$ 0,06 em 10× não
+// cabe (10 de R$ 0,01 passam do total).
+function parcelasFechamEliteens(total, parcelas) {
+  const n = Math.max(1, parcelas);
+  const parcela = valorDaParcelaEliteens(total, n);
+  return parcela > 0 && round2(total - parcela * (n - 1)) > 0;
+}
 // O dia de vencimento do payload: parcelado, o escolhido; à vista, o dia do
 // vencimento (não há outro).
 function diaDoVencimentoEliteens(d) {
@@ -2083,6 +2091,10 @@ function faltasDoPagamentoEliteens(d) {
   const total = valorTotalDoEliteens(d);
   if (!(total > 0)) faltas.push(Number.isFinite(total) ? 'um valor total maior que zero' : 'o valor total');
   const parcelado = modalidadeDoEliteens(d) === 'parcelada';
+  const parcelas = parcelasDoEliteens(d);
+  if (total > 0 && parcelado && !parcelasFechamEliteens(total, parcelas)) {
+    faltas.push(`um valor total que se divida em ${parcelas} parcelas maiores que zero`);
+  }
   if (!formaEliteens(d.eltForma)) faltas.push('a forma de pagamento');
   else if (parcelado) {
     const dia = diaDoVencimentoEliteens(d);
@@ -3612,16 +3624,21 @@ function App({ motivoAoAbrir }) {
   // ----- CEP (webhook real) -----
   const validateCep = async () => {
     if (!isCEP(s.cep) || s.cepStatus === 'loading') return;
+    // A resposta só entra se o CEP do campo ainda for o perguntado (TSK-1840):
+    // com a busca no ar, o consultor pode trocar o CEP e digitar o endereço novo,
+    // e a resposta do antigo passaria por cima (como na do participante).
+    const perguntado = onlyDigits(s.cep);
+    const aindaEle = (d) => onlyDigits(d.cep) === perguntado;
     patch({ cepStatus: 'loading' });
     const geracao = sessaoLobby.geracao;
     try {
       await confereSessao();
       const r = await fetchCep(s.cep);
       if (geracao !== sessaoLobby.geracao) return;
-      patch((d) => ({ cepStatus: 'done', endereco: r.logradouro || d.endereco, complemento: r.complemento || d.complemento, bairro: r.bairro || d.bairro, cidade: r.cidade || d.cidade, estado: r.estado || d.estado, cep: r.cep || d.cep }));
+      patch((d) => (!aindaEle(d) ? {} : { cepStatus: 'done', endereco: r.logradouro || d.endereco, complemento: r.complemento || d.complemento, bairro: r.bairro || d.bairro, cidade: r.cidade || d.cidade, estado: r.estado || d.estado, cep: r.cep || d.cep }));
     } catch (e) {
       if (fimDeSessao(e) || geracao !== sessaoLobby.geracao) return;
-      patch({ cepStatus: 'error' });
+      patch((d) => (!aindaEle(d) ? {} : { cepStatus: 'error' }));
     }
   };
   // O CEP do participante do Eliteens (TSK-1840), quando o endereço dele não é o
