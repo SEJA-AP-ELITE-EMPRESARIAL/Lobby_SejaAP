@@ -6,8 +6,9 @@ categorias, o consultor abre um fluxo de cadastro e contratação do cliente
 reais da página de pré-contrato.
 
 > Ativas hoje: **Elite** (6 planos), **APN** (fluxo próprio, valor negociado) e
-> **Produtos** (Recrutamento e Seleção, com o Formulário DH; DH - Avaliação e
-> Casais de Alta Performance, cada um com formulário próprio — ver abaixo).
+> **Produtos** (Recrutamento e Seleção, com o Formulário DH; DH - Avaliação,
+> Casais de Alta Performance e Eliteens, cada um com formulário próprio — ver
+> abaixo).
 > Treinamentos aparece como **"Em implementação"** (travada) até ser liberada — e
 > liberar é desmarcar no `/django-admin/`, não deploy.
 
@@ -144,6 +145,7 @@ index.html ──POST /api/presenca (sessão)──► Lobby ──enviar_presen
   | Produtos, Recrutamento e Seleção, *Quadro comercial* | `Produtos · Quadro comercial · Recrutamento e Seleção` |
   | Produtos, DH - Avaliação, *Itens* | `Produtos · Itens · DH - Avaliação` |
   | Produtos, Casais de Alta Performance, *Casal* | `Produtos · Casal · Casais de Alta Performance` |
+  | Produtos, Eliteens, *Turma* | `Produtos · Turma · Eliteens` |
   | Modal do gerente aberto | `Elite · Autorização de negociação · ELITE PRO` |
   | Tela de sucesso | `APN · Venda enviada` |
 
@@ -177,7 +179,7 @@ index.html ──POST /api/presenca (sessão)──► Lobby ──enviar_presen
   em `tests/e2e/` e `npx playwright install chromium`; `PYTHON=` aponta outro
   interpretador). Ele é o `tests/e2e/rodar-e2e.sh presenca.spec.mjs`: o
   `rodar-e2e.sh` sozinho roda todos os specs (desde a TSK-1622 há também o do
-  Casais de Alta Performance). Os prints de cada rodada vão para `tests/e2e/prints-da-rodada/`
+  Casais de Alta Performance, e desde a TSK-1840 o do Eliteens). Os prints de cada rodada vão para `tests/e2e/prints-da-rodada/`
   (fora do git); os de referência, versionados, estão em `tests/e2e/prints/`
   (`E2E_PRINTS=tests/e2e/prints` os renova). Fora do CI: precisa da CDN do
   React, como a página em produção.
@@ -463,6 +465,53 @@ n8n ──POST /api/venda/validar──► Lobby: valor fora dos dois → recusa
   abaixo). Em 25/11/2026 o fluxo do n8n ainda não estava ativo: ver o RUNBOOK,
   *Casais de Alta Performance*, antes de publicar.
 
+### Eliteens: o responsável contrata, o jovem participa (TSK-1840)
+
+Desde a TSK-1840 (09/12/2026) a categoria Produtos vende o **Eliteens**: sigla
+**ELT** (nova: sigla emitida em protocolo fica queimada), `fluxo='eliteens'`,
+criado pela migration `catalogo/0019` (com a `vendas/0005`, que só põe o fluxo
+na lista do comprovante), sem preço de tabela. Formulário próprio, no molde do
+Casais — Produto → Contratante → Participante → Turma → Pagamento → Resumo. O
+"Continuar" com algo faltando não avança: a etapa lista o que falta.
+
+- **Contratante:** o responsável, sempre pessoa física — nome, nacionalidade
+  (abre "brasileira"), estado civil (a lista da tela: `ESTADOS_CIVIS`),
+  profissão, RG, CPF, e-mail, telefone e endereço completo, com a busca do CEP.
+- **Participante:** o jovem — nome, nacionalidade (abre "brasileira"), data de
+  nascimento (a tela mostra a idade; não pode ser depois de hoje), RG
+  (opcional), CPF (não pode ser o do contratante), e-mail e telefone. A caixa
+  "Mesmo endereço do contratante" abre marcada; desmarcada, pede o endereço dele,
+  com a mesma busca do CEP. E a autorização de uso de imagem no Instagram, que
+  abre desmarcada ("não").
+- **Turma:** código e data de início, digitados pelo consultor. Não há cadastro
+  de turmas; o código vai em maiúsculas.
+- **Pagamento:** o valor total é **livre** — o consultor digita, sem tabela, sem
+  gerente e sem autorização (nem no catálogo, nem no Admin Lobby). Pix à vista,
+  boleto à vista, boleto parcelado (2 a 12×) ou cartão (1 a 12×; o 1× é à
+  vista). Parcelado pede o dia de vencimento (1 a 28) e o primeiro vencimento; à
+  vista, só a data. A parcela é o total ÷ parcelas, no centavo, com o
+  arredondamento do resto do Lobby (`round2`).
+- **O número do contrato** é o protocolo (`ELT-AAMMDDPRRRRR`, de
+  `buildProtocol`): nasce no Resumo e é o mesmo do POST e da tela de sucesso.
+- **O que o servidor assina** é o dinheiro: o total e o pagamento (modalidade,
+  forma, parcelas e valor da parcela, no bloco `eliteens`). Pessoas, turma e
+  datas não entram no comprovante. O `/api/venda/comprovante` recusa o total
+  zero ou negativo, a fração de centavo, parcelas fora de 1 a 12, o Pix
+  parcelado, o à vista com mais de uma parcela, o parcelado com menos de duas e
+  a parcela que não é o total ÷ parcelas (tolerância de R$ 0,01). O Conecta não é
+  perguntado. O `/api/venda/validar` refaz essas contas (`valores_invalidos`) e,
+  na venda que passa, devolve o bloco assinado (ver *Integrações*).
+- **O webhook está vazio** (`ELITEENS_SEND_WEBHOOK_URL`, nesta entrega): o fluxo
+  abre e preenche, mas o *Finalizar* fica desabilitado no Resumo com o aviso
+  "Envio do Eliteens ainda não configurado.". Para ligar, ver o RUNBOOK,
+  *Eliteens*.
+- **Testes:** `tests/front/eliteens.test.mjs` (o payload chave a chave; roda no
+  CI), `backend/apps/vendas/tests_comprovante_eliteens.py`,
+  `backend/apps/catalogo/tests_eliteens.py` e o e2e
+  `tests/e2e/rodar-e2e.sh eliteens.spec.mjs` (prints 31 a 40 em
+  `tests/e2e/prints/`; o POST ao n8n ele confere com uma URL de teste posta só
+  no navegador do teste).
+
 ### Participante de evento no passo Empresa: o QR do crachá ou o código (TSK-1763)
 
 No evento, a venda precisa ser rápida, e quem compra já deixou pessoa e empresa na
@@ -644,7 +693,7 @@ pré-contrato (constantes no topo do `<script>` em `index.html`):
 
 - **CNPJ** — `POST https://n8n.sejaap.com.br/webhook/brasilapi-cnpj` → `{ cnpj, cnpj_formatado }`
 - **CEP** — `POST https://n8n.sejaap.com.br/webhook/busca-cep` → `{ cep, cep_formatado }`
-- **Todos os cinco envios** (Cadastro, APN, DH, DH - Avaliação e Casais de Alta Performance) levam, desde a TSK-1513, o campo novo **`enviado_por: {nome, email}`** — quem estava logado, da sessão conferida pelo backend. Nenhum campo de antes saiu, inclusive `autorizado_por` e os três do comprovante. É montado no navegador como o resto do payload, e o n8n não o confere (limitação aceita). O token da sessão nunca vai aos webhooks.
+- **Todos os seis envios** (Cadastro, APN, DH, DH - Avaliação, Casais de Alta Performance e Eliteens) levam, desde a TSK-1513, o campo novo **`enviado_por: {nome, email}`** — quem estava logado, da sessão conferida pelo backend. Nenhum campo de antes saiu, inclusive `autorizado_por` e os três do comprovante. É montado no navegador como o resto do payload, e o n8n não o confere (limitação aceita). O token da sessão nunca vai aos webhooks.
 - **Cadastro** — `POST https://n8n.sejaap.com.br/webhook/onboarding-cliente-elite` → payload com `protocolo`, `departamento`, `empresa`, `representante`, `produto`, `pagamento`, `destino`, `aceites`, `metadata` (e `enviado_por`). Erros de negócio voltam em `faultstring`.
 - **Venda APN** — `POST https://n8n.sejaap.com.br/webhook/lobby-apn` → payload próprio (sem cronograma nem destino), com o mesmo bloco `departamento` e, desde a TSK-877, a `categoria_financeira`.
   - `departamento` — `{ codigo, descricao, estrutura }` como está no Omie, ou `null` quando a lista não pôde ser carregada. O `codigo` é o que o Omie entende. **Os fluxos do n8n ainda não o leem:** até alguém mapear o campo do lado de lá, ele viaja e é ignorado.
@@ -704,6 +753,67 @@ pré-contrato (constantes no topo do `<script>` em `index.html`):
   - `pagamento`: `forma` (`pix`, `cartao` ou `boleto`), `parcelas` (inteiro; > 1 só no cartão, até 12), `data` (`AAAA-MM-DD`, vencimento da 1ª parcela).
   - Documento, CPFs, telefone e CEP vão **mascarados**, como nos outros fluxos. A mais, as três chaves do comprovante e o `enviado_por`. No `comprovante_valores.casais`, o `documento` é o CNPJ na PJ e vazio na PF (o CPF não decide o valor, e o Lobby não o guarda).
   - **Quem construir o fluxo no n8n:** valide pelo `/api/venda/validar`, que no Casais devolve o que foi assinado (`valor_total` e o bloco `casais`) e, ao lado, o `elite_decidido_por`. O valor vem de lá, e o contratante do topo **tem de** bater com ele — `contratante.tipo_pessoa` com `casais.tipo_pessoa` e, na PJ, os dígitos de `contratante.documento` com `casais.documento` —, senão **bloqueie**: um comprovante legítimo da PF a R$ 35.000 não pode virar a venda de uma PJ. Ver [`deploy/N8N-VALIDACAO.md`](deploy/N8N-VALIDACAO.md).
+- **Venda Eliteens** — o webhook ainda **não existe** (`ELITEENS_SEND_WEBHOOK_URL` vazio, TSK-1840): o *Finalizar* fica desabilitado no Resumo com o aviso "Envio do Eliteens ainda não configurado.". O payload é o JSON combinado com o n8n — não renomeie nem tire chave (montado em `payloadDoEliteens`, no `index.html`; o teste `tests/front/eliteens.test.mjs` o confere chave a chave, e o e2e confere o POST):
+
+  ```json
+  {
+    "id_venda": "ELT-261209312345",
+    "numero_contrato": "ELT-261209312345",
+    "produto": "ELITEENS",
+    "contratante": {
+      "nome": "Renata Fagundes Albuquerque",
+      "nacionalidade": "brasileira",
+      "estado_civil": "casado(a)",
+      "profissao": "Arquiteta",
+      "rg": "4.123.456",
+      "cpf": "70693198869",
+      "email": "renata.albuquerque@exemplo.invalid",
+      "telefone": "48998761234",
+      "endereco": { "logradouro": "Rua das Acácias", "numero": "210", "complemento": "Apto 302",
+                    "bairro": "Centro", "cidade": "Florianópolis", "uf": "SC", "cep": "88010400" }
+    },
+    "participante": {
+      "nome": "Caio Fagundes Albuquerque",
+      "nacionalidade": "brasileira",
+      "data_nascimento": "2011-03-15",
+      "rg": null,
+      "cpf": "83650790890",
+      "email": "caio.albuquerque@exemplo.invalid",
+      "telefone": "48991234567",
+      "mesmo_endereco_contratante": true,
+      "endereco": null
+    },
+    "turma": { "codigo": "ELT-2027-01", "data_inicio": "2027-02-01" },
+    "pagamento": {
+      "modalidade": "parcelada",
+      "forma": "boleto",
+      "dia_vencimento": 10,
+      "primeiro_vencimento": "2027-02-10",
+      "valor_total": 6564,
+      "qtd_parcelas": 12,
+      "valor_parcela": 547
+    },
+    "autorizacao_instagram": false,
+    "comprovante": "<uuid>.<hmac>",
+    "comprovante_valores": { "fluxo": "eliteens", "categoria_id": "produtos", "produto_id": "eliteens",
+                             "negociado": false, "valor_total": 6564, "valor_mensal": null, "entrada": 6564,
+                             "cronograma": [], "protocolo": "ELT-261209312345",
+                             "eliteens": { "modalidade": "parcelada", "forma": "boleto",
+                                           "qtd_parcelas": 12, "valor_parcela": 547 } },
+    "comprovante_erro": null,
+    "enviado_por": { "nome": "…", "email": "…" }
+  }
+  ```
+
+  - `id_venda` e `numero_contrato`: o mesmo valor, o protocolo `ELT-AAMMDDPRRRRR` (o dígito `P` é a forma: Pix 0, cartão 1, boleto 3). É o número do contrato que a tela mostra no Resumo e no sucesso. O `numero_contrato` é a única chave a mais do JSON combinado, como no Casais.
+  - `produto`: sempre `"ELITEENS"` (código fixo; o nome do catálogo pode ser reescrito pela diretoria).
+  - `contratante`: sempre pessoa física. `estado_civil` é um de `solteiro(a)`, `casado(a)`, `união estável`, `divorciado(a)`, `separado(a)` e `viúvo(a)`; o `rg` vai como digitado. O endereço tem a forma do Casais.
+  - `participante`: `data_nascimento` em `AAAA-MM-DD`; `rg` é `null` quando não foi informado; o `cpf` nunca é o do contratante. Com `mesmo_endereco_contratante: true`, `endereco` é `null` (o endereço é o do contratante); com `false`, o endereço completo dele, na mesma forma.
+  - `turma`: `codigo` (em maiúsculas, como o consultor digitou) e `data_inicio` (`AAAA-MM-DD`).
+  - `pagamento`: `modalidade` `a_vista` ou `parcelada`; `forma` `pix`, `boleto` ou `cartao` (o Pix é só à vista; o boleto, à vista ou de 2 a 12; o cartão, de 1 a 12, e o 1× é `a_vista`). `qtd_parcelas` é 1 à vista, e aí `valor_parcela` é o próprio `valor_total`. Parcelado, `valor_parcela` é o total ÷ parcelas no centavo: quando a divisão não é exata, `valor_parcela × qtd_parcelas` difere do total em centavos (R$ 1.000,00 em 3× = 3 de R$ 333,33) — o JSON combinado não tem onde pôr a diferença, e quem fatura decide em qual parcela ela fica. `dia_vencimento` é o dia escolhido (1 a 28) no parcelado e o dia do `primeiro_vencimento` à vista. Valores em número (reais, com centavos), datas em `AAAA-MM-DD`.
+  - `autorizacao_instagram`: `true` só com a caixa marcada (abre desmarcada).
+  - **CPF, telefone e CEP vão só com os dígitos** (o JSON combinado pede assim; no Casais e no DH - Avaliação eles vão mascarados). A mais, as três chaves do comprovante e o `enviado_por`.
+  - **Quem construir o fluxo no n8n:** valide pelo `/api/venda/validar`. No Eliteens o `valido: true` devolve o que foi assinado — `valor_total` (texto, `"6564.00"`) e o bloco `eliteens` (`modalidade`, `forma`, `qtd_parcelas`, `valor_parcela` em texto) —, e o `pagamento` do topo **tem de** bater com ele, senão **bloqueie**: o topo é montado no navegador. Ver [`deploy/N8N-VALIDACAO.md`](deploy/N8N-VALIDACAO.md).
 - **Formulário DH** — `POST https://n8n.sejaap.com.br/webhook/lobby-dh` → payload do Recrutamento e Seleção: `contratante` (empresa, representante, endereço, e-mail) e `quadro_comercial`, uma entrada por vaga (`cargo`, `quantidade`, `salario_referencia`, `adiantamento`, `adiantamento_calculado`, `adiantamento_negociado`, `data_pagamento`, `tipo_pagamento`), mais `totais` (com `percentual_adiantamento`), `autorizado_por` e o `comprovante`. O adiantamento é **50% do salário de referência**, calculado pelo formulário e travado — só a autorização de um gerente/diretoria (Conecta ID) libera a edição, e ela vale só para aquela venda.
   - `protocolo` — código da venda gerado no cliente e exibido como **Protocolo** na tela de sucesso. Formato `SSS-YYMMDDPRRRRR`: `SSS` = sigla de 3 letras do produto (`PRO`/`GES`/`EVO`…), `YYMMDD` = data da venda, `P` = dígito da forma de pagamento da entrada (Pix=0, cartão crédito=1, cartão débito=2, boleto=3, permuta=4, link=5, recorrência=6), `RRRRR` = 5 dígitos aleatórios. Ex.: `PRO-260701005821`.
 - **Pix (entrada)** — `POST https://n8n.sejaap.com.br/webhook/907bbfb8-…`. Contrato esperado:
@@ -777,12 +887,13 @@ fazia por lá ficava registrado com autor e período:
   para o wizard curto.
 - **Fluxo próprio de PRODUTO:** o `Produto.fluxo` é outra coisa, e mais nova
   (25/08/2026). Ele não tira a categoria da tabela de preços — tira só aquele
-  produto. Hoje existem três, na categoria Produtos: o **Recrutamento e Seleção**
+  produto. Hoje existem quatro, na categoria Produtos: o **Recrutamento e Seleção**
   (`fluxo='dh'`), que abre o **Formulário DH** em vez do cronograma de parcelas,
   o **DH - Avaliação** (`fluxo='dh_avaliacao'`, desde 14/10/2026), com os itens
-  de Relatório e Devolutiva, e o **Casais de Alta Performance**
+  de Relatório e Devolutiva, o **Casais de Alta Performance**
   (`fluxo='casais'`, desde 25/11/2026), com os dois participantes e um de dois
-  valores fixos. Produto assim não tem preço, é somente leitura no
+  valores fixos, e o **Eliteens** (`fluxo='eliteens'`, desde 09/12/2026), com o
+  responsável, o jovem, a turma e o valor livre. Produto assim não tem preço, é somente leitura no
   `/admin`, e **só nasce no `/django-admin/` (ou numa migration) junto com o
   deploy do front**: cada fluxo é um formulário escrito no `index.html`, e a
   linha sem o formulário do outro lado é um produto que não abre.
