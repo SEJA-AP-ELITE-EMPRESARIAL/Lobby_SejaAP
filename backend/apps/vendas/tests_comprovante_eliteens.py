@@ -133,10 +133,20 @@ class EmissaoTest(Base):
     def test_parcela_que_nao_e_exata_passa_no_centavo_e_com_um_de_folga(self):
         # 1.000 ÷ 3 = 333,33 (a tela arredonda no centavo, como o Casais).
         self.assertAssina(venda_eliteens(total=1000, parcelas=3, valor_parcela=333.33))
-        # 100,01 ÷ 2: a tela, em ponto flutuante, dá 50,00; aqui, 50,01. Um
+        # 4,35 ÷ 2: a tela, em ponto flutuante, dá 2,17; aqui, 2,18. Um
         # centavo de folga, como em todo o comprovante.
         ComprovanteVenda.objects.all().delete()
-        self.assertAssina(venda_eliteens(total=100.01, parcelas=2, valor_parcela=50.00))
+        self.assertAssina(venda_eliteens(total=4.35, parcelas=2, valor_parcela=2.17))
+
+    def test_a_vista_a_parcela_e_o_total_sem_folga(self):
+        # Sem divisão não há ponto flutuante a absorver: o contrato diz
+        # `valor_parcela` = total, e um centavo a menos é recusado.
+        for forma in ("pix", "boleto", "cartao"):
+            with self.subTest(forma=forma):
+                self.assertRecusa(
+                    venda_eliteens(modalidade="a_vista", forma=forma, parcelas=1, valor_parcela=6563.99),
+                    "À vista, a parcela é o próprio valor total (R$ 6564,00).",
+                )
 
     def test_valor_zero_ou_negativo_e_recusado(self):
         for total in (0, -10):
@@ -176,7 +186,7 @@ class EmissaoTest(Base):
         self.assertRecusa(venda_eliteens(valor_parcela=547.02), "R$ 547,00")
         self.assertRecusa(a_vista(forma="boleto") | {"eliteens": {
             "modalidade": "a_vista", "forma": "boleto", "qtd_parcelas": 1, "valor_parcela": 6000,
-        }}, "não confere com o total dividido")
+        }}, "À vista, a parcela é o próprio valor total")
 
     def test_sem_negociacao_nem_com_gerente(self):
         gerente = cria_pessoa("gerente@exemplo.invalid", Papel.GERENTE)

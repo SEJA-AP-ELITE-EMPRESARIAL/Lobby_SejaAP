@@ -1949,6 +1949,9 @@ function vendaEliteensEmBranco() {
     eltInstagram: false,
     eltTurmaCodigo: '', eltTurmaInicio: '',
     eltValor: NaN, eltForma: 'pix', eltParcelas: 1, eltDiaVencimento: '', eltPrimeiroVencimento: '',
+    // `eltDiaEscolhido`: o dia das parcelas foi escolhido no select (e não só
+    // sugerido pela data do primeiro vencimento).
+    eltDiaEscolhido: false,
     // O número do contrato (nasce no Resumo), em que etapa o "Continuar" foi
     // clicado com algo faltando, o aviso do Resumo e o retrato do que saiu.
     eltProtocolo: '', eltFaltaNa: null, eltAviso: '', eltEnviado: null,
@@ -1992,6 +1995,18 @@ function diaDoVencimentoEliteens(d) {
     return Number.isInteger(n) ? n : NaN;
   }
   return isDataISO(d.eltPrimeiroVencimento) ? Number(d.eltPrimeiroVencimento.slice(8, 10)) : NaN;
+}
+
+// A data do primeiro vencimento muda, e com ela o dia das parcelas sugerido (o
+// dia da data, se existe em todo mês; senão, nenhum). O dia escolhido no select
+// fica: só a sugestão acompanha a data.
+function comPrimeiroVencimentoEliteens(d, iso) {
+  if (d.eltDiaEscolhido) return { eltPrimeiroVencimento: iso };
+  const dia = isDataISO(iso) ? Number(iso.slice(8, 10)) : NaN;
+  return {
+    eltPrimeiroVencimento: iso,
+    eltDiaVencimento: dia >= 1 && dia <= ELITEENS_DIA_VENCIMENTO_MAX ? String(dia) : '',
+  };
 }
 
 // Os dois endereços na mesma forma: o do contratante (os campos de sempre) e o
@@ -4163,15 +4178,9 @@ function App({ motivoAoAbrir }) {
     const f = formaEliteens(id);
     return { eltForma: id, eltParcelas: f && f.parcelavel ? Math.max(f.minimo, Number(d.eltParcelas) || f.minimo) : 1 };
   });
-  // O primeiro vencimento sugere o dia das parcelas, se ele ainda não foi
-  // escolhido e existe em todo mês. Não troca um dia já escolhido.
-  const setEltPrimeiroVencimento = (v) => patch((d) => {
-    const dia = isDataISO(v) ? Number(v.slice(8, 10)) : NaN;
-    return {
-      eltPrimeiroVencimento: v,
-      ...(!d.eltDiaVencimento && dia >= 1 && dia <= ELITEENS_DIA_VENCIMENTO_MAX ? { eltDiaVencimento: String(dia) } : {}),
-    };
-  });
+  // O primeiro vencimento sugere o dia das parcelas, e a sugestão acompanha a
+  // data até o consultor escolher um dia no select (`comPrimeiroVencimentoEliteens`).
+  const setEltPrimeiroVencimento = (v) => patch((d) => comPrimeiroVencimentoEliteens(d, v));
   // O número do contrato nasce ao chegar ao Resumo, como no Casais, e muda se a
   // forma de pagamento (o dígito P do protocolo) mudar.
   useEffect(() => {
@@ -6966,7 +6975,7 @@ function App({ motivoAoAbrir }) {
           {eltParcelado && (
             <div>
               <label className="lbl" htmlFor="elt-dia">Dia de vencimento<span style={{ color: 'var(--primary)' }}> *</span></label>
-              <select id="elt-dia" className="inp" style={{ height: 46 }} value={s.eltDiaVencimento} onChange={(e) => patch({ eltDiaVencimento: e.target.value })}>
+              <select id="elt-dia" className="inp" style={{ height: 46 }} value={s.eltDiaVencimento} onChange={(e) => patch({ eltDiaVencimento: e.target.value, eltDiaEscolhido: e.target.value !== '' })}>
                 <option value="">Selecione…</option>
                 {Array.from({ length: ELITEENS_DIA_VENCIMENTO_MAX }, (_, i) => i + 1).map((n) => <option key={n} value={String(n)}>Dia {n}</option>)}
               </select>
@@ -7086,7 +7095,7 @@ function App({ motivoAoAbrir }) {
   };
 
   const renderResumo = () => {
-    const parcelasLabel =s.parcelas.length === 0 ? 'Sem parcelas (à vista)' : s.parcelas.length + (parcelasUniformes ? ('× de ' + fmt(s.parcelas[0] ? s.parcelas[0].valor : 0)) : ' parcelas personalizadas');
+    const parcelasLabel = s.parcelas.length === 0 ? 'Sem parcelas (à vista)' : s.parcelas.length + (parcelasUniformes ? ('× de ' + fmt(s.parcelas[0] ? s.parcelas[0].valor : 0)) : ' parcelas personalizadas');
     return (
       <>
         <div style={{ marginBottom: 22 }}>

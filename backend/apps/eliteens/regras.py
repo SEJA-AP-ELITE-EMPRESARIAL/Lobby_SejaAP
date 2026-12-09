@@ -34,8 +34,9 @@ FORMAS = ("pix", "boleto", "cartao")
 PARCELAS_MAX = 12
 
 # Um centavo de folga entre a parcela da tela e a daqui, pelo motivo da
-# `TOLERANCIA` do comprovante: o `round2` da tela é ponto flutuante, e 100,01 ÷ 2
-# sai 50,00 lá e 50,01 aqui (50,005 em binário fica um fio abaixo da metade).
+# `TOLERANCIA` do comprovante: o `round2` da tela é ponto flutuante, e 4,35 ÷ 2
+# sai 2,17 lá e 2,18 aqui (2,175 em binário fica um fio abaixo da metade). À
+# vista não há divisão: a parcela é o próprio total, sem folga.
 TOLERANCIA = Decimal("0.01")
 
 
@@ -65,6 +66,9 @@ def problema_do_pagamento(total: Decimal, modalidade: str, forma: str, parcelas:
         return f"Pagamento parcelado é de 2 a {PARCELAS_MAX} vezes."
     if forma == "pix" and modalidade != "a_vista":
         return "O Pix do Eliteens é só à vista."
+    if parcelas == 1 and valor_parcela != total:
+        reais = "R$ " + f"{total:.2f}".replace(".", ",")
+        return f"À vista, a parcela é o próprio valor total ({reais})."
     esperado = valor_da_parcela(total, parcelas)
     if abs(valor_parcela - esperado) > TOLERANCIA:
         reais = "R$ " + f"{esperado:.2f}".replace(".", ",")

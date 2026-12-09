@@ -281,13 +281,20 @@ test('o card sem preço, o que falta em cada etapa, o Resumo do "Como confirmo" 
   await page.locator('#elt-valor').fill('6.564,00');
   await page.getByRole('button', { name: /Boleto parcelado/ }).click();
   await page.locator('#elt-parcelas').selectOption('12');
-  // Parcelado sem o dia: não avança.
+  // O dia sugerido acompanha a data do primeiro vencimento.
+  await page.locator('#elt-vencimento').fill('2027-03-05');
+  await expect(page.locator('#elt-dia')).toHaveValue('5');
   await page.locator('#elt-vencimento').fill('2027-02-10');
   await expect(page.locator('#elt-dia')).toHaveValue('10');
+  // Parcelado sem o dia: não avança.
   await page.locator('#elt-dia').selectOption('');
   await continuar(page);
   await expect(faltas(page)).toHaveText(['o dia de vencimento das parcelas']);
   await page.locator('#elt-dia').selectOption('10');
+  // Escolhido no select, o dia fica, mesmo com a data mudando.
+  await page.locator('#elt-vencimento').fill('2027-02-11');
+  await expect(page.locator('#elt-dia')).toHaveValue('10');
+  await page.locator('#elt-vencimento').fill('2027-02-10');
   await expect(page.locator('[data-parcela-eliteens]')).toHaveText('12× de R$ 547,00');
   await page.screenshot({ path: PRINTS + '35-eliteens-pagamento.png', fullPage: true });
   await continuar(page);

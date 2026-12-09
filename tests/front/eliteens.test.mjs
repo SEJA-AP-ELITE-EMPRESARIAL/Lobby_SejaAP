@@ -36,7 +36,7 @@ const lobby = new Function(
   + ' modalidadeDoEliteens, valorDaParcelaEliteens, valorTotalDoEliteens, diaDoVencimentoEliteens, isDataISO,'
   + ' nascimentoValido, idadeEm, faltasDoContratanteEliteens, faltasDoParticipanteEliteens, faltasDaTurmaEliteens,'
   + ' faltasDoPagamentoEliteens, numeroDoContratoEliteens, payloadDoEliteens, valoresDoEliteens, getCat, stepsDoFluxo,'
-  + ' fluxoDaVenda };',
+  + ' fluxoDaVenda, comPrimeiroVencimentoEliteens };',
 )(
   async () => { throw new Error('o Eliteens não chama o backend daqui'); },
   () => false,
@@ -198,6 +198,33 @@ test('o dia de vencimento: parcelado, o escolhido; à vista, o do vencimento', (
   assert.equal(lobby.diaDoVencimentoEliteens(venda()), 10);
   assert.equal(lobby.diaDoVencimentoEliteens(venda({ eltForma: 'pix', eltDiaVencimento: '', eltPrimeiroVencimento: '2027-01-25' })), 25);
   assert.equal(lobby.payloadDoEliteens(venda({ eltForma: 'boleto', eltPrimeiroVencimento: '2027-01-30' }), 'x').pagamento.dia_vencimento, 30);
+});
+
+test('o dia sugerido acompanha o primeiro vencimento até o consultor escolher um no select', () => {
+  // Sugerido pela data, e trocado quando a data muda (o dia 10 não fica preso).
+  let d = { ...lobby.vendaEliteensEmBranco(), eltForma: 'boleto_parcelado', eltParcelas: 12 };
+  d = { ...d, ...lobby.comPrimeiroVencimentoEliteens(d, '2027-02-10') };
+  assert.equal(d.eltDiaVencimento, '10');
+  d = { ...d, ...lobby.comPrimeiroVencimentoEliteens(d, '2027-03-05') };
+  assert.equal(d.eltDiaVencimento, '5');
+  assert.equal(lobby.payloadDoEliteens(d, 'x').pagamento.dia_vencimento, 5);
+  // Um dia que não existe em todo mês (29 a 31) não é sugerido: o campo fica em
+  // branco, e não com o dia da data anterior.
+  d = { ...d, ...lobby.comPrimeiroVencimentoEliteens(d, '2027-03-30') };
+  assert.equal(d.eltDiaVencimento, '');
+  assert.deepEqual(lobby.faltasDoPagamentoEliteens({ ...d, eltValor: 6564 }), ['o dia de vencimento das parcelas']);
+  // O dia escolhido no select fica, mesmo com a data mudando.
+  d = { ...d, eltDiaVencimento: '15', eltDiaEscolhido: true };
+  d = { ...d, ...lobby.comPrimeiroVencimentoEliteens(d, '2027-04-08') };
+  assert.equal(d.eltDiaVencimento, '15');
+  assert.equal(d.eltPrimeiroVencimento, '2027-04-08');
+  // À vista (o select nem aparece), a sugestão escondida segue a data, e passar
+  // para o parcelado começa no dia certo.
+  let v = { ...lobby.vendaEliteensEmBranco(), eltForma: 'pix' };
+  v = { ...v, ...lobby.comPrimeiroVencimentoEliteens(v, '2027-01-15') };
+  v = { ...v, ...lobby.comPrimeiroVencimentoEliteens(v, '2027-01-20') };
+  assert.equal(v.eltDiaVencimento, '20');
+  assert.equal(lobby.vendaEliteensEmBranco().eltDiaEscolhido, false);
 });
 
 test('contratante: diz o que falta, e nada quando está completo', () => {

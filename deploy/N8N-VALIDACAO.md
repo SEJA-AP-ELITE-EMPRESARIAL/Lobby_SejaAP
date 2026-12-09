@@ -377,6 +377,7 @@ descrito acima, com o mesmo nó "Validar venda" e o mesmo Switch, e mais isto:
    b.pagamento.qtd_parcelas === v.eliteens.qtd_parcelas
    Number(b.pagamento.valor_parcela) === Number(v.eliteens.valor_parcela)
    b.id_venda === v.protocolo
+   b.numero_contrato === v.protocolo
    ```
 
    Tudo verdadeiro: fature com os valores devolvidos. Qualquer um falso:
