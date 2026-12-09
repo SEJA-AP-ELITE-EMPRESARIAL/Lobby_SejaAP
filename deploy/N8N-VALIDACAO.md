@@ -130,7 +130,7 @@ responseBody: ={{ { received: false, motivo: $json.motivo } }}
 | `valores_adulterados` | **O payload não é o que foi assinado** | Bloquear e alertar |
 | `assinatura_invalida` | Comprovante forjado | Bloquear e alertar |
 | `comprovante_desconhecido` | Id que nunca foi emitido | Bloquear e alertar |
-| `valores_invalidos` | Os valores nem têm a forma de uma venda — no Casais de Alta Performance, um valor fora dos dois fixos (vem com `detalhe`) | Bloquear e alertar |
+| `valores_invalidos` | Os valores nem têm a forma de uma venda — no Casais de Alta Performance, um valor fora dos dois fixos; no Eliteens, um pagamento que não fecha (vem com `detalhe`) | Bloquear e alertar |
 | `elite_nao_confirmado` | Casais de Alta Performance: o valor do Elite Empresarial numa PJ (conferido na emissão ou, desde a TSK-1640, marcado à mão pelo consultor com o Conecta fora) que o Conecta, reconsultado agora, diz não ser cliente ativo | Bloquear e conferir o cliente no Conecta |
 
 ## Quando `valido` é `true`
@@ -339,3 +339,60 @@ Na PF, `tabela: "elite"` com `elite_conferido_no_conecta: false` (e
 `elite_decidido_por: "consultor"`) é o normal: quem marcou "paga o valor do
 Elite Empresarial" foi o consultor (decisão do dono), e o `enviado_por` diz
 quem.
+
+## À parte: o fluxo do Eliteens (TSK-1840)
+
+O Eliteens ainda **não tem webhook**: o `ELITEENS_SEND_WEBHOOK_URL` do
+`index.html` está vazio nesta entrega, e o *Finalizar* fica travado no Resumo.
+Quem construir o fluxo: o JSON, chave a chave, está no README (*Integrações*,
+"Venda Eliteens"); ligar o envio é o RUNBOOK, *Eliteens*. O fluxo valida como
+descrito acima, com o mesmo nó "Validar venda" e o mesmo Switch, e mais isto:
+
+1. **O que o Lobby assina** é o dinheiro, em `comprovante_valores`: o
+   `valor_total` e o bloco `eliteens` — `modalidade`, `forma`, `qtd_parcelas` e
+   `valor_parcela`. Pessoas, turma e datas não são assinadas. O valor é livre
+   (o consultor digita, sem tabela e sem gerente), então o Lobby não confere o
+   total contra preço nenhum: confere que o pagamento fecha. O `valido: true`
+   **devolve o que foi assinado**:
+
+   ```json
+   { "valido": true, "fluxo": "eliteens", "protocolo": "ELT-261209312345",
+     "valor_total": "6564.00",
+     "eliteens": { "modalidade": "parcelada", "forma": "boleto",
+                   "qtd_parcelas": 12, "valor_parcela": "547.00" },
+     "negociado": false, "autorizado_por": null, "papel": null, "emitido_em": "…" }
+   ```
+
+   **Obrigatório, antes de faturar:** o `pagamento` do topo tem de bater com o
+   devolvido. Divergiu, **bloqueie** (a saída 2, *Bloquear*): o topo é montado
+   no navegador, e o Lobby nunca o vê. Num nó IF logo depois da saída 0
+   (*Aprovada*):
+
+   ```text
+   v = $json                       (a resposta do /api/venda/validar)
+   b = $('Webhook - …').first().json.body
+   Number(b.pagamento.valor_total) === Number(v.valor_total)     ← o topo é número (6564); o Lobby devolve texto ("6564.00")
+   b.pagamento.modalidade === v.eliteens.modalidade
+   b.pagamento.forma === v.eliteens.forma
+   b.pagamento.qtd_parcelas === v.eliteens.qtd_parcelas
+   Number(b.pagamento.valor_parcela) === Number(v.eliteens.valor_parcela)
+   b.id_venda === v.protocolo
+   b.numero_contrato === v.protocolo
+   ```
+
+   Tudo verdadeiro: fature com os valores devolvidos. Qualquer um falso:
+   *Bloquear*.
+2. **O Lobby já recusa** o que não pode passar: o total zero ou negativo, o
+   Pix parcelado, parcelas fora de 1 a 12, à vista com mais de uma parcela,
+   parcelado com menos de duas e a parcela que não é o total ÷ parcelas (com
+   R$ 0,01 de tolerância) são `valores_invalidos`, com o `detalhe`; o pagamento
+   trocado num comprovante legítimo (outro total, outra forma, outras parcelas)
+   é `valores_adulterados`. O Conecta não é perguntado.
+3. **A divisão que não é exata:** `valor_parcela` é o total ÷ parcelas no
+   centavo, e `valor_parcela × qtd_parcelas` pode diferir do `valor_total` em
+   alguns centavos (R$ 1.000,00 em 3× = 3 de R$ 333,33). O JSON combinado não
+   tem onde pôr a diferença: decida no fluxo em qual parcela ela fica (no
+   cronograma do Elite, o Lobby a põe na última), e cobre o `valor_total`.
+4. **Venda sem comprovante** (o Lobby fora do ar no envio) segue pela saída 1,
+   *Conferir*, como nos outros fluxos: confira o valor e a forma de pagamento
+   com o consultor (`enviado_por`) antes de faturar.

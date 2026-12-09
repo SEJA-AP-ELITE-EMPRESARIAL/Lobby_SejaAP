@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # E2E do Lobby: a tela real (o index.html no Chromium), o backend local (Django
 # com SQLite descartável) e um Conecta falso no lugar do de verdade. Nasceu com o
-# sinal de presença (TSK-1520); o Casais de Alta Performance (TSK-1622) e o
+# sinal de presença (TSK-1520); o Casais de Alta Performance (TSK-1622), o
 # participante de evento do passo Empresa (TSK-1763, com uma Plataforma de
-# Eventos falsa) rodam aqui também.
+# Eventos falsa) e o Eliteens (TSK-1840) rodam aqui também.
 #
 #   tests/e2e/rodar-e2e.sh                     # todos os *.spec.mjs
 #   tests/e2e/rodar-e2e.sh casais.spec.mjs     # um só (o rodar-presenca.sh é isto)
@@ -13,9 +13,9 @@
 # Sobe os quatro em 127.0.0.1, roda os specs e derruba tudo ao sair, com sucesso ou
 # não. Os prints vão para tests/e2e/prints-da-rodada/ (fora do git);
 # `E2E_PRINTS=tests/e2e/prints` renova os de referência. Nada aqui fala com
-# produção: ver apoio/settings_e2e.py (e, no Casais, os webhooks do n8n são
-# respondidos pelo próprio teste). O index.html puxa React e Babel da CDN
-# (unpkg), como em produção: sem internet, a tela não abre.
+# produção: ver apoio/settings_e2e.py (e, no Casais e no Eliteens, os webhooks
+# do n8n são respondidos pelo próprio teste). O index.html puxa React e Babel da
+# CDN (unpkg), como em produção: sem internet, a tela não abre.
 set -euo pipefail
 
 E2E="$(cd "$(dirname "$0")" && pwd)"

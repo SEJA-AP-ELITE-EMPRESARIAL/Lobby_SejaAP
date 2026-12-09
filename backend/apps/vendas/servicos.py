@@ -24,6 +24,7 @@ from apps.catalogo.models import Categoria, Produto, arredonda
 from apps.contas.models import papel_de
 from apps.dh_avaliacao.models import DA_MODALIDADE, QUANTIDADE_MAX, VALOR_UNITARIO_MAX
 from apps.dh_avaliacao.servicos import em_vigor as valores_da_avaliacao
+from apps.eliteens.regras import problema_do_pagamento as problema_do_pagamento_eliteens
 
 from .models import VALIDADE_MINUTOS, ComprovanteVenda, hash_dos_valores
 
@@ -143,6 +144,38 @@ def _casais_normalizado(bruto) -> dict:
     }
 
 
+def _sem_fracao_de_centavo(bruto, campo: str) -> Decimal:
+    """O valor de duas casas, recusando o que vem com fração de centavo.
+
+    Recusado, e não arredondado, pelo motivo do `valor_unitario` do DH -
+    Avaliação: arredondar faria o assinado dizer um valor e o payload, outro. A
+    tela manda sempre duas casas.
+    """
+    numero = _decimal(bruto, campo)
+    if not numero.is_finite():
+        raise VendaRecusada(f"Valor inválido em {campo}.")
+    if Decimal(str(bruto if bruto is not None else 0)) != numero:
+        raise VendaRecusada(f"O {campo} tem fração de centavo.")
+    return numero
+
+
+def _eliteens_normalizado(bruto) -> dict:
+    """O pagamento do Eliteens, na forma em que é assinado.
+
+    Entra no hash porque é dinheiro: o total sozinho deixaria trocar um boleto à
+    vista por doze parcelas, ou o valor de cada uma, com o mesmo comprovante.
+    Pessoas, turma e datas não entram, pelo motivo de `_valores_normalizados`.
+    """
+    if not isinstance(bruto, dict):
+        raise VendaRecusada("Pagamento do Eliteens ausente.")
+    return {
+        "modalidade": str(bruto.get("modalidade") or ""),
+        "forma": str(bruto.get("forma") or ""),
+        "qtd_parcelas": _inteiro(bruto.get("qtd_parcelas"), "parcelas"),
+        "valor_parcela": str(_sem_fracao_de_centavo(bruto.get("valor_parcela"), "valor da parcela")),
+    }
+
+
 def _valores_normalizados(dados: dict) -> dict:
     """O subconjunto do payload que é assinado.
 
@@ -150,9 +183,10 @@ def _valores_normalizados(dados: dict) -> dict:
     datas não entram: mudá-los não cria desconto, e incluí-los faria a validação
     falhar por qualquer correção de cadastro feita entre a emissão e o envio.
 
-    `itens` existe só no DH - Avaliação, e `casais` só no Casais de Alta
-    Performance (lá o CNPJ entra, porque ali ele decide o valor). Nos outros
-    fluxos as chaves nem aparecem: acrescentá-las a todos mudaria o hash das
+    `itens` existe só no DH - Avaliação, `casais` só no Casais de Alta
+    Performance (lá o CNPJ entra, porque ali ele decide o valor) e `eliteens` só
+    no Eliteens (a forma de pagar: modalidade, forma, parcelas e o valor de
+    cada uma). Nos outros fluxos as chaves nem aparecem: acrescentá-las a todos mudaria o hash das
     vendas de sempre, e um comprovante emitido antes do deploy seria recusado
     como adulterado depois dele.
     """
@@ -179,6 +213,9 @@ def _valores_normalizados(dados: dict) -> dict:
         valores["itens"] = _itens_normalizados(dados.get("itens"))
     elif valores["fluxo"] == ComprovanteVenda.Fluxo.CASAIS:
         valores["casais"] = _casais_normalizado(dados.get("casais"))
+    elif valores["fluxo"] == ComprovanteVenda.Fluxo.ELITEENS:
+        _sem_fracao_de_centavo(dados.get("valor_total"), "valor total")
+        valores["eliteens"] = _eliteens_normalizado(dados.get("eliteens"))
     return valores
 
 
@@ -424,6 +461,54 @@ def _confere_casais(valores: dict, vendedor=None):
     raise VendaRecusada(f"{mensagem_da_conferencia(conferencia)} Confira o valor e finalize de novo.")
 
 
+def _confere_eliteens_fixo(valores: dict):
+    """Eliteens: o que dá para conferir de um valor livre.
+
+    O total é do consultor, como na APN: não há tabela contra a qual conferi-lo,
+    nem negociação (o valor livre já é o negociado). O que se confere é que o
+    pagamento fecha (`apps.eliteens.regras`): o total positivo, à vista numa
+    parcela e parcelado de 2 a 12, o Pix só à vista, e a parcela igual ao total
+    dividido. E a forma do DH - Avaliação e do Casais: o total inteiro na
+    entrada, sem cronograma — as parcelas vão no bloco `eliteens`.
+
+    Vale na emissão e na validação do n8n (`valores_invalidos`).
+    """
+    if valores["negociado"]:
+        raise VendaRecusada(
+            "O Eliteens não tem negociação: o valor total é digitado pelo consultor."
+        )
+    total = Decimal(valores["valor_total"])
+    if valores["cronograma"] or Decimal(valores["entrada"]) != total:
+        raise VendaRecusada(
+            "O Eliteens vai com o total na entrada, sem cronograma: as parcelas vão no "
+            "pagamento do Eliteens."
+        )
+    eliteens = valores["eliteens"]
+    problema = problema_do_pagamento_eliteens(
+        total,
+        eliteens["modalidade"],
+        eliteens["forma"],
+        eliteens["qtd_parcelas"],
+        Decimal(eliteens["valor_parcela"]),
+    )
+    if problema:
+        raise VendaRecusada(problema)
+
+
+def _confere_eliteens(valores: dict):
+    """Eliteens: o produto é o do formulário, e o pagamento fecha. Sem Conecta."""
+    if not Produto.objects.filter(
+        categoria__slug=valores["categoria_id"],
+        slug=valores["produto_id"],
+        fluxo=ComprovanteVenda.Fluxo.ELITEENS,
+    ).exists():
+        raise VendaRecusada(
+            "Produto de formulário não encontrado no catálogo. Recarregue a "
+            "página e tente de novo."
+        )
+    _confere_eliteens_fixo(valores)
+
+
 def emitir(dados: dict, *, usuario=None, ip=None, vendedor=None) -> ComprovanteVenda:
     """Assina os valores de uma venda, se eles se sustentarem.
 
@@ -490,6 +575,8 @@ def emitir(dados: dict, *, usuario=None, ip=None, vendedor=None) -> ComprovanteV
         _confere_avaliacao(valores)
     elif valores["fluxo"] == ComprovanteVenda.Fluxo.CASAIS:
         _confere_casais(valores, vendedor)
+    elif valores["fluxo"] == ComprovanteVenda.Fluxo.ELITEENS:
+        _confere_eliteens(valores)
     else:
         # APN: valor livre por decisão de produto (docs/08_ANDAMENTO.md) — não há
         # tabela contra a qual conferir. O comprovante aqui atesta origem, não
@@ -539,6 +626,10 @@ def validar(token: str, dados: dict) -> dict:
             # Um valor fora dos dois fixos nem chega à conferência do hash: o
             # motivo diz o que está errado, e não só que mudou.
             _confere_casais_fixo(valores)
+        elif valores["fluxo"] == ComprovanteVenda.Fluxo.ELITEENS:
+            # Idem no Eliteens: um pagamento que não fecha (o Pix em 12×, a
+            # parcela que não é o total dividido) diz o que está errado.
+            _confere_eliteens_fixo(valores)
         invalidos = None
     except VendaRecusada as erro:
         valores, invalidos = None, str(erro)
@@ -633,19 +724,28 @@ def _validar_na_transacao(token, valores, invalidos, ativo_agora) -> dict:
     # O `elite_decidido_por` (TSK-1640) não é guardado: sai do que foi assinado.
     # Vai ao lado do `casais`, e não dentro: o bloco devolvido segue igual ao
     # assinado, chave a chave, para quem o compara inteiro.
-    casais = {}
+    #
+    # No Eliteens, pelo mesmo motivo, o total e o pagamento assinados: o topo do
+    # payload (`pagamento`) é montado no navegador, e o n8n confere um contra o
+    # outro antes de faturar.
+    assinado = {}
     if comprovante.fluxo == ComprovanteVenda.Fluxo.CASAIS:
-        assinado = comprovante.valores["casais"]
-        casais = {
+        casais = comprovante.valores["casais"]
+        assinado = {
             "valor_total": comprovante.valores["valor_total"],
-            "casais": assinado,
+            "casais": casais,
             "elite_decidido_por": elite_decidido_por(
-                assinado["tipo_pessoa"], assinado["elite_conferido_no_conecta"]
+                casais["tipo_pessoa"], casais["elite_conferido_no_conecta"]
             ),
+        }
+    elif comprovante.fluxo == ComprovanteVenda.Fluxo.ELITEENS:
+        assinado = {
+            "valor_total": comprovante.valores["valor_total"],
+            "eliteens": comprovante.valores["eliteens"],
         }
 
     return {
-        **casais,
+        **assinado,
         "valido": True,
         "protocolo": comprovante.protocolo,
         "fluxo": comprovante.fluxo,

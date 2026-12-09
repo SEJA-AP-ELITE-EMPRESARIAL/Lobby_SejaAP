@@ -240,7 +240,9 @@ A `vendas/0003` (TSK-1056) alarga a coluna `fluxo` do comprovante para caber
 houver comprovante do DH - Avaliação — de propósito, não apague comprovante para
 reverter. A `catalogo/0018` (TSK-1622) apaga o Casais de Alta Performance no
 desfazer, mas para se ele tiver venda emitida; a `vendas/0004` só mexe nas
-`choices` e desce sem tocar no banco.
+`choices` e desce sem tocar no banco. O mesmo para o Eliteens (TSK-1840): a
+`catalogo/0019` apaga o produto no desfazer e para se ele tiver venda; a
+`vendas/0005` só mexe nas `choices`.
 
 **Migration que confere dado antes de mexer no schema** é comum aqui, e é
 deliberado: ela para com a mensagem em português em vez de deixar o Postgres
@@ -258,6 +260,9 @@ reclamar de um índice sem dizer qual linha é o problema. Nada fica pela metade
   CAP já estiver em uso (produto ou categoria), se já houver outro produto
   `casais-alta-performance` em Produtos que não seja o formulário, ou se a
   categoria `produtos` não existir. Já criado com o fluxo certo: não faz nada.
+- `catalogo/0019` (TSK-1840) cria o Eliteens com as mesmas conferências da
+  `0018`: a sigla ELT em uso, outro produto `eliteens` em Produtos que não seja o
+  formulário, ou a categoria `produtos` ausente.
 
 Nesses casos: corrija o dado (pelo `/django-admin/`) e rode o `migrate` de novo.
 
@@ -399,6 +404,62 @@ README, *Casais de Alta Performance*, e `deploy/N8N-VALIDACAO.md`.
   antes da volta segue sendo validado pelo código de antes (que também
   reconsulta o Conecta na validação); emitir um novo assim, o código de antes
   recusa.
+
+### Eliteens (TSK-1840)
+
+Produto novo em Produtos, de formulário próprio (`fluxo='eliteens'`), com o
+valor total livre (o consultor digita; sem tabela e sem gerente). O responsável
+contrata e o jovem participa; ver o README, *Eliteens*. Não pergunta nada ao
+Conecta.
+
+**O deploy** (exige migration):
+
+1. Roteiro [Com migration](#com-migration-a-ordem-importa): ele aplica
+   `vendas/0005` e `catalogo/0019` antes de trocar os containers. Front e
+   backend sobem juntos: um front antigo mostra o produto sem preço e não sabe
+   abri-lo, e um front novo sem a migration abre o formulário pelo catálogo
+   embutido, mas o comprovante recusaria a venda. Nenhuma variável nova.
+2. Confira o produto:
+
+   ```bash
+   sudo docker compose exec backend python manage.py shell -c \
+     "from apps.catalogo.models import Produto as P; p=P.objects.get(slug='eliteens'); print(p.nome, p.sigla, p.fluxo, p.valor, p.ordem)"
+   # Eliteens ELT eliteens None <a última ordem de Produtos>
+   ```
+
+3. Nesta entrega o `ELITEENS_SEND_WEBHOOK_URL` do `index.html` está **vazio**: o
+   consultor abre e preenche, e o *Finalizar* fica desabilitado no Resumo, com o
+   aviso "Envio do Eliteens ainda não configurado.". É o esperado: nenhuma venda
+   sai até o passo seguinte.
+
+**Ligar o envio** (depois, num deploy só de front, quando o n8n tiver o fluxo):
+
+- o fluxo do n8n ativo, em POST e com CORS para `https://lobby.sejaap.com.br`,
+  validando a venda pelo `/api/venda/validar` e comparando o `pagamento` do
+  topo com o que ele devolve (`deploy/N8N-VALIDACAO.md`, *Eliteens*). Confira
+  sem mandar venda:
+
+  ```bash
+  curl -s -i -X OPTIONS https://n8n.sejaap.com.br/webhook/<o caminho do Eliteens> \
+    -H 'Origin: https://lobby.sejaap.com.br' \
+    -H 'Access-Control-Request-Method: POST' -H 'Access-Control-Request-Headers: content-type' | head -8
+  # HTTP/2 204, com access-control-allow-origin: https://lobby.sejaap.com.br
+  ```
+
+  Sem o 204, o consultor preenche tudo e a venda para no "Falha de conexão ao
+  enviar o cadastro";
+- a URL no `ELITEENS_SEND_WEBHOOK_URL` e, no mesmo commit, os testes que hoje
+  conferem a URL vazia: o `tests/front/eliteens.test.mjs` (a linha da constante)
+  e o primeiro teste do `tests/e2e/eliteens.spec.mjs` (o *Finalizar* travado; o
+  segundo põe uma URL de teste no lugar da linha vazia e para se ela não estiver
+  lá).
+
+**Caminho de volta:** a imagem anterior (o passo 1 do roteiro) e, se for o caso,
+`migrate catalogo 0018` (apaga o produto; para se ele tiver venda emitida — e
+apaga também o que alguém tenha criado à mão com o mesmo identificador e o fluxo
+`eliteens`, caso em que a ida não fez nada) e `migrate vendas 0004`. Só o front
+de volta, com a migration aplicada, deixa o produto na lista sem abrir: volte os
+dois.
 
 ### Redis do Lobby (TSK-1068)
 

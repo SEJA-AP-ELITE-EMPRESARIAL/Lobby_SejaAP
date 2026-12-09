@@ -147,11 +147,17 @@ class FluxoProduto(models.TextChoices):
     PJ ou PF, os dois participantes e pagamento. O valor é um de dois fixos, o
     cheio ou o do Elite Empresarial; na PJ quem decide é o Conecta, na PF o
     consultor (`apps.casais`).
+
+    `eliteens` (09/12/2026, TSK-1840) é o Eliteens: o responsável (PF) contrata,
+    o jovem participa, numa turma que o consultor digita. O valor total é LIVRE,
+    digitado pelo consultor, sem tabela e sem gerente; o comprovante confere só a
+    coerência do pagamento (`apps.eliteens`).
     """
 
     DH = "dh", "Formulário DH (Recrutamento e Seleção)"
     DH_AVALIACAO = "dh_avaliacao", "Formulário DH - Avaliação (PROFILER)"
     CASAIS = "casais", "Formulário Casais de Alta Performance"
+    ELITEENS = "eliteens", "Formulário Eliteens"
 
 
 class Categoria(models.Model):
