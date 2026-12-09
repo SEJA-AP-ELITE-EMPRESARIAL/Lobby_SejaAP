@@ -231,6 +231,19 @@ const DH_AVALIACAO_MAX_PARCELAS_CARTAO = 12;
 const CASAIS_SEND_WEBHOOK_URL = 'https://n8n.sejaap.com.br/webhook/onboarding-cliente-casais';
 // Parcelamento do Casais: o do DH - Avaliação, só no cartão, até 12×.
 const CASAIS_MAX_PARCELAS_CARTAO = 12;
+// Venda Eliteens (TSK-1840) — o responsável (PF) contrata, o jovem participa,
+// numa turma digitada, com o valor total LIVRE. Webhook próprio, pelo motivo dos
+// demais: o payload é outro, e segue o JSON combinado com o n8n (ver
+// `payloadDoEliteens` e o README). Mesma exigência de CORS dos demais.
+//
+// VAZIA de propósito nesta entrega (decisão do dono, 09/12/2026): o fluxo abre e
+// preenche, mas o "Finalizar" trava no Resumo com o aviso, a mesma regra da APN,
+// do DH, do DH - Avaliação e do Casais. Quando o n8n passar o endereço, ele entra
+// aqui; antes de publicar, a preflight tem de dar 204 com POST e a origem do
+// lobby (o comando está no README).
+const ELITEENS_SEND_WEBHOOK_URL = '';
+// Parcelamento do Eliteens: boleto parcelado (2 a 12×) e cartão (até 12×).
+const ELITEENS_MAX_PARCELAS = 12;
 // Cobrança Pix da entrada (EasyFlow), em 2 endpoints:
 //  - CRIAR  : POST PIX_CREATE_URL  -> { orderId, ... }
 //  - STATUS : GET  PIX_STATUS_URL + orderId  -> { status: pending|qr_ready|paid, qrCodeBase64, copyAndPasteCode, expireAt }
@@ -627,7 +640,7 @@ function enviadoPor(sessao) {
   return { nome: sessao.nome, email: sessao.email };
 }
 
-// O fim comum dos cinco envios (Elite, APN, DH, DH - Avaliação e Casais), nesta ordem:
+// O fim comum dos seis envios (Elite, APN, DH, DH - Avaliação, Casais e Eliteens), nesta ordem:
 // o comprovante, a sessão ainda é a mesma?, o webhook. `geracao` é a da sessão
 // em que se clicou em Finalizar. O 401 do comprovante sobe daqui como
 // `SessaoDerrubada` e a venda NÃO vai ao n8n. `aoPartir` é chamado logo antes do
@@ -642,7 +655,7 @@ async function enviaVenda({ url, payload, valores, tokenDeQuemAutoriza, geracao,
   return postCadastro(url, payload, geracao, aoPartir);
 }
 
-// O que os cinco envios do App fazem em volta do `enviaVenda`, com as duas refs
+// O que os seis envios do App fazem em volta do `enviaVenda`, com as duas refs
 // do App: `atendimento` (o `restart` a troca) e `vendaNoAr` (o protocolo cujo
 // POST partiu e não respondeu). Devolve `{ resposta }`, ou `null` para "não
 // mexa na tela": a sessão acabou antes de a venda sair (nada foi ao n8n; quem
@@ -1454,13 +1467,17 @@ const STEPS_DH_AVALIACAO = ['Produto', 'Contratante', 'Itens', 'Pagamento', 'Res
 // DH - Avaliação: o Casal (os dois participantes) faz o papel dos Itens, e o
 // valor, um de dois fixos, aparece no Pagamento.
 const STEPS_CASAIS = ['Produto', 'Contratante', 'Casal', 'Pagamento', 'Resumo'];
+// O Eliteens (TSK-1840), outro fluxo do PRODUTO, no molde do Casais: o
+// Contratante é o responsável (só PF), o Participante é o jovem, e a Turma
+// (código e início, digitados) vem antes do Pagamento.
+const STEPS_ELITEENS = ['Produto', 'Contratante', 'Participante', 'Turma', 'Pagamento', 'Resumo'];
 
 /* O fluxo de uma venda vem de dois lugares, nesta ordem:
  *
  *   1. a CATEGORIA (`cat.flow`), como na APN: nem chega a haver produto;
  *   2. o PRODUTO escolhido (`product.flow`), como no Recrutamento e Seleção
- *      (`dh`), no DH - Avaliação (`dh_avaliacao`) e no Casais de Alta
- *      Performance (`casais`).
+ *      (`dh`), no DH - Avaliação (`dh_avaliacao`), no Casais de Alta
+ *      Performance (`casais`) e no Eliteens (`eliteens`).
  *
  * Enquanto nada foi escolhido, vale o fluxo dos produtos da categoria QUANDO
  * TODOS concordam — é o que mantém o stepper honesto na primeira tela de uma
@@ -1484,11 +1501,12 @@ const stepsDoFluxo = (fluxo, c) => (
     : fluxo === 'dh' ? STEPS_DH
       : fluxo === 'dh_avaliacao' ? STEPS_DH_AVALIACAO
         : fluxo === 'casais' ? STEPS_CASAIS
-          : comecaPeloProduto(c) ? STEPS_PRODUTO_PRIMEIRO : STEPS
+          : fluxo === 'eliteens' ? STEPS_ELITEENS
+            : comecaPeloProduto(c) ? STEPS_PRODUTO_PRIMEIRO : STEPS
 );
 // Em que etapa fica a lista de produtos, no fluxo de cada um. É por ela que
 // `onProduct` reposiciona quando a escolha do produto muda o próprio fluxo.
-const etapaDoProduto = (fluxo, c) => (fluxo === 'dh' || fluxo === 'dh_avaliacao' || fluxo === 'casais' || comecaPeloProduto(c) ? 0 : 1);
+const etapaDoProduto = (fluxo, c) => (fluxo === 'dh' || fluxo === 'dh_avaliacao' || fluxo === 'casais' || fluxo === 'eliteens' || comecaPeloProduto(c) ? 0 : 1);
 // E a da empresa, no fluxo padrão: a outra das duas primeiras.
 const etapaDaEmpresa = (c) => (comecaPeloProduto(c) ? 1 : 0);
 
@@ -1872,6 +1890,276 @@ async function perguntaEliteCasais(cnpj) {
   };
 }
 
+/* ============================================================================
+ * ELITEENS (TSK-1840, 09/12/2026) — o responsável contrata, o jovem participa.
+ *
+ * Produto → Contratante (o responsável, só pessoa física) → Participante (o
+ * jovem) → Turma → Pagamento → Resumo. Decisões do dono no mesmo dia:
+ *
+ * - o VALOR TOTAL é LIVRE: o consultor digita, sem tabela e sem gerente (não há
+ *   negociação a autorizar), e o Conecta não é perguntado;
+ * - o PAGAMENTO é o do Casais, com o boleto também parcelado: Pix à vista, boleto
+ *   à vista, boleto parcelado (2 a 12×) e cartão (até 12×; 1× é à vista), mais o
+ *   dia de vencimento das parcelas e o primeiro vencimento. A parcela é o total
+ *   dividido, no centavo, pelo `round2` com que o Casais e o cronograma do Elite
+ *   dividem (`valorDaParcelaEliteens`);
+ * - a TURMA (código e data de início) é digitada: não há lista cadastrada.
+ *
+ * O payload é o contrato com o n8n, chave a chave (`payloadDoEliteens`, o README
+ * e `tests/front/eliteens.test.mjs`): CPF, telefone e CEP só com dígitos, datas
+ * AAAA-MM-DD, o RG do participante `null` quando ele não tem, e o endereço dele
+ * `null` com "mesmo endereço do contratante". O servidor assina o total e a forma
+ * de pagar (`valoresDoEliteens`), e confere que o pagamento fecha
+ * (`apps/eliteens/regras.py`); pessoas, turma e datas não entram.
+ *
+ * O NÚMERO DO CONTRATO (o `id_venda`) é o protocolo da venda (`buildProtocol`,
+ * ELT-AAMMDDPRRRRR), nascido ao chegar ao Resumo, como no Casais.
+ * ========================================================================== */
+// O `produto` do payload do n8n: um código fixo, e não o nome do catálogo.
+const ELITEENS_PRODUTO = 'ELITEENS';
+const ELITEENS_NACIONALIDADE_PADRAO = 'brasileira';
+// O dia de vencimento das parcelas vai até 28, a regra de cobrança do Lobby: 29,
+// 30 e 31 não existem em todo mês.
+const ELITEENS_DIA_VENCIMENTO_MAX = 28;
+// Na ordem da lista. O texto vai como está em `contratante.estado_civil`.
+const ESTADOS_CIVIS = ['solteiro(a)', 'casado(a)', 'união estável', 'divorciado(a)', 'separado(a)', 'viúvo(a)'];
+// As quatro formas. `forma` é a do payload (a `modalidade` sai das parcelas: uma
+// é à vista); `protocolo` é a forma do PAYMENT_METHODS cujo dígito entra no
+// protocolo; `parcelavel` e `minimo` dão a faixa de parcelas (o teto é o
+// ELITEENS_MAX_PARCELAS do topo).
+const FORMAS_ELITEENS = [
+  { id: 'pix', label: 'Pix à vista', icone: 'pix', forma: 'pix', protocolo: 'pix', parcelavel: false, minimo: 1 },
+  { id: 'boleto', label: 'Boleto à vista', icone: 'receipt_long', forma: 'boleto', protocolo: 'boleto', parcelavel: false, minimo: 1 },
+  { id: 'boleto_parcelado', label: 'Boleto parcelado', icone: 'calendar_month', forma: 'boleto', protocolo: 'boleto', parcelavel: true, minimo: 2 },
+  { id: 'cartao', label: 'Cartão de crédito', icone: 'credit_card', forma: 'cartao', protocolo: 'cartao_credito', parcelavel: true, minimo: 1 },
+];
+const formaEliteens = (id) => FORMAS_ELITEENS.find((f) => f.id === id) || null;
+
+// A venda do Eliteens em branco: o estado do App ao abrir e no `restart`. O
+// endereço do contratante não está aqui: são os campos do Elite, do DH e do
+// Casais (cep, endereco, numero…), com a mesma busca do CEP.
+function vendaEliteensEmBranco() {
+  return {
+    eltNome: '', eltNacionalidade: ELITEENS_NACIONALIDADE_PADRAO, eltEstadoCivil: '', eltProfissao: '',
+    eltRg: '', eltCpf: '', eltEmail: '', eltTelefone: '',
+    eltParNome: '', eltParNacionalidade: ELITEENS_NACIONALIDADE_PADRAO, eltParNascimento: '', eltParRg: '',
+    eltParCpf: '', eltParEmail: '', eltParTelefone: '',
+    eltParMesmoEndereco: true, eltParCep: '', eltParCepStatus: 'idle', eltParLogradouro: '', eltParNumero: '',
+    eltParComplemento: '', eltParBairro: '', eltParCidade: '', eltParUf: '',
+    eltInstagram: false,
+    eltTurmaCodigo: '', eltTurmaInicio: '',
+    eltValor: NaN, eltForma: 'pix', eltParcelas: 1, eltDiaVencimento: '', eltPrimeiroVencimento: '',
+    // O número do contrato (nasce no Resumo), em que etapa o "Continuar" foi
+    // clicado com algo faltando, o aviso do Resumo e o retrato do que saiu.
+    eltProtocolo: '', eltFaltaNa: null, eltAviso: '', eltEnviado: null,
+  };
+}
+
+// Uma data AAAA-MM-DD que existe (o 31/02 não).
+function isDataISO(iso) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso || '')) return false;
+  const [a, m, d] = iso.split('-').map(Number);
+  const dt = new Date(a, m - 1, d);
+  return dt.getFullYear() === a && dt.getMonth() === m - 1 && dt.getDate() === d;
+}
+// Nascimento: uma data que existe, de 1900 em diante e não depois de hoje.
+const nascimentoValido = (iso, hoje = todayISO()) => isDataISO(iso) && iso >= '1900-01-01' && iso <= hoje;
+// Anos completos em `hoje` (para o Resumo mostrar a idade junto da data).
+function idadeEm(nascimentoISO, hoje = todayISO()) {
+  if (!isDataISO(nascimentoISO) || !isDataISO(hoje)) return NaN;
+  const [an, mn, dn] = nascimentoISO.split('-').map(Number);
+  const [ah, mh, dh] = hoje.split('-').map(Number);
+  return ah - an - (mh < mn || (mh === mn && dh < dn) ? 1 : 0);
+}
+
+// O total digitado, no centavo; NaN com o campo em branco.
+const valorTotalDoEliteens = (d) => { const n = Number(d.eltValor); return Number.isFinite(n) ? round2(n) : NaN; };
+// Pix e boleto à vista: 1. Boleto parcelado: 2 a 12. Cartão: 1 a 12.
+function parcelasDoEliteens(d) {
+  const f = formaEliteens(d.eltForma);
+  if (!f || !f.parcelavel) return 1;
+  return Math.min(ELITEENS_MAX_PARCELAS, Math.max(f.minimo, Math.round(Number(d.eltParcelas) || f.minimo)));
+}
+const modalidadeDoEliteens = (d) => (parcelasDoEliteens(d) > 1 ? 'parcelada' : 'a_vista');
+// Total ÷ parcelas, no centavo: o `round2` do Casais (`casValorParcela`) e do
+// cronograma do Elite. À vista, o próprio total.
+const valorDaParcelaEliteens = (total, parcelas) => round2(total / Math.max(1, parcelas));
+// O dia de vencimento do payload: parcelado, o escolhido; à vista, o dia do
+// vencimento (não há outro).
+function diaDoVencimentoEliteens(d) {
+  if (modalidadeDoEliteens(d) === 'parcelada') {
+    const n = Number(d.eltDiaVencimento);
+    return Number.isInteger(n) ? n : NaN;
+  }
+  return isDataISO(d.eltPrimeiroVencimento) ? Number(d.eltPrimeiroVencimento.slice(8, 10)) : NaN;
+}
+
+// Os dois endereços na mesma forma: o do contratante (os campos de sempre) e o
+// do participante (os dele, quando não é o mesmo).
+const enderecoDoContratanteEliteens = (d) => ({
+  logradouro: d.endereco, numero: d.numero, complemento: d.complemento,
+  bairro: d.bairro, cidade: d.cidade, uf: d.estado, cep: d.cep,
+});
+const enderecoDoParticipanteEliteens = (d) => ({
+  logradouro: d.eltParLogradouro, numero: d.eltParNumero, complemento: d.eltParComplemento,
+  bairro: d.eltParBairro, cidade: d.eltParCidade, uf: d.eltParUf, cep: d.eltParCep,
+});
+const enderecoParaPayloadEliteens = (e) => ({
+  logradouro: (e.logradouro || '').trim(),
+  numero: (e.numero || '').trim(),
+  complemento: (e.complemento || '').trim(),
+  bairro: (e.bairro || '').trim(),
+  cidade: (e.cidade || '').trim(),
+  uf: (e.uf || '').toUpperCase(),
+  cep: onlyDigits(e.cep),
+});
+
+// O que falta em cada etapa, na frase que a tela mostra ("Para continuar,
+// falta: …"). Vazio = a etapa avança.
+function faltasDoEnderecoEliteens(e, de) {
+  const faltas = [];
+  if (!isCEP(e.cep)) faltas.push(`o CEP${de}`);
+  if ((e.logradouro || '').trim().length <= 2) faltas.push(`o endereço (logradouro)${de}`);
+  if (!(e.numero || '').trim()) faltas.push(`o número do endereço${de}`);
+  if ((e.bairro || '').trim().length <= 1) faltas.push(`o bairro${de}`);
+  if ((e.cidade || '').trim().length <= 1) faltas.push(`a cidade${de}`);
+  if (!isUF(e.uf)) faltas.push(`o estado (UF)${de}`);
+  return faltas;
+}
+function faltasDaPessoaEliteens(p, de) {
+  const faltas = [];
+  if (!isCPF(p.cpf)) faltas.push(onlyDigits(p.cpf).length === 11 ? `um CPF válido ${de}` : `o CPF ${de}`);
+  if (!isEmail(p.email)) faltas.push((p.email || '').trim() ? `um e-mail válido ${de}` : `o e-mail ${de}`);
+  if (!isPhone(p.telefone)) faltas.push(onlyDigits(p.telefone) ? `um telefone válido ${de}, com DDD` : `o telefone ${de}`);
+  return faltas;
+}
+function faltasDoContratanteEliteens(d) {
+  const faltas = [];
+  if ((d.eltNome || '').trim().length <= 3) faltas.push('o nome completo do contratante');
+  if (!(d.eltNacionalidade || '').trim()) faltas.push('a nacionalidade do contratante');
+  if (!ESTADOS_CIVIS.includes(d.eltEstadoCivil)) faltas.push('o estado civil do contratante');
+  if (!(d.eltProfissao || '').trim()) faltas.push('a profissão do contratante');
+  if (!(d.eltRg || '').trim()) faltas.push('o RG do contratante');
+  return faltas
+    .concat(faltasDaPessoaEliteens({ cpf: d.eltCpf, email: d.eltEmail, telefone: d.eltTelefone }, 'do contratante'))
+    .concat(faltasDoEnderecoEliteens(enderecoDoContratanteEliteens(d), ''));
+}
+function faltasDoParticipanteEliteens(d, hoje = todayISO()) {
+  const faltas = [];
+  if ((d.eltParNome || '').trim().length <= 3) faltas.push('o nome completo do participante');
+  if (!(d.eltParNacionalidade || '').trim()) faltas.push('a nacionalidade do participante');
+  if (!d.eltParNascimento) faltas.push('a data de nascimento do participante');
+  else if (!nascimentoValido(d.eltParNascimento, hoje)) faltas.push('uma data de nascimento válida (não pode ser depois de hoje)');
+  faltas.push(...faltasDaPessoaEliteens({ cpf: d.eltParCpf, email: d.eltParEmail, telefone: d.eltParTelefone }, 'do participante'));
+  if (isCPF(d.eltParCpf) && onlyDigits(d.eltParCpf) === onlyDigits(d.eltCpf)) {
+    faltas.push('um CPF do participante diferente do CPF do contratante');
+  }
+  if (!d.eltParMesmoEndereco) faltas.push(...faltasDoEnderecoEliteens(enderecoDoParticipanteEliteens(d), ' do participante'));
+  return faltas;
+}
+function faltasDaTurmaEliteens(d) {
+  const faltas = [];
+  if (!(d.eltTurmaCodigo || '').trim()) faltas.push('o código da turma');
+  if (!isDataISO(d.eltTurmaInicio)) faltas.push('a data de início da turma');
+  return faltas;
+}
+function faltasDoPagamentoEliteens(d) {
+  const faltas = [];
+  const total = valorTotalDoEliteens(d);
+  if (!(total > 0)) faltas.push(Number.isFinite(total) ? 'um valor total maior que zero' : 'o valor total');
+  const parcelado = modalidadeDoEliteens(d) === 'parcelada';
+  if (!formaEliteens(d.eltForma)) faltas.push('a forma de pagamento');
+  else if (parcelado) {
+    const dia = diaDoVencimentoEliteens(d);
+    if (!(dia >= 1 && dia <= ELITEENS_DIA_VENCIMENTO_MAX)) faltas.push('o dia de vencimento das parcelas');
+  }
+  if (!isDataISO(d.eltPrimeiroVencimento)) faltas.push(parcelado ? 'o primeiro vencimento' : 'a data de vencimento');
+  return faltas;
+}
+
+// O número do contrato: o protocolo da venda. Fica o que já está na tela, a não
+// ser que a forma de pagamento (o dígito P) tenha mudado ou ele seja de outro dia.
+function numeroDoContratoEliteens(atual, product, formaId, date = new Date()) {
+  const forma = formaEliteens(formaId);
+  const novo = buildProtocol(product, forma ? forma.protocolo : formaId, date);
+  // ELT-AAMMDDP: igual até o dígito da forma, o atual continua valendo.
+  return atual && atual.slice(0, 11) === novo.slice(0, 11) ? atual : novo;
+}
+
+// O payload do n8n, o JSON combinado (README, "Venda Eliteens") — não renomeie
+// nem tire chave. A mais do contrato, só o que todo envio do Lobby leva: o
+// `numero_contrato` (o protocolo, aqui) e, no envio, o comprovante e o
+// `enviado_por` (`enviaVenda`, `postCadastro`).
+function payloadDoEliteens(d, protocolo) {
+  const forma = formaEliteens(d.eltForma);
+  const parcelas = parcelasDoEliteens(d);
+  const total = valorTotalDoEliteens(d);
+  const mesmoEndereco = !!d.eltParMesmoEndereco;
+  const rgDoParticipante = (d.eltParRg || '').trim();
+  return {
+    id_venda: protocolo,
+    numero_contrato: protocolo,
+    produto: ELITEENS_PRODUTO,
+    contratante: {
+      nome: (d.eltNome || '').trim(),
+      nacionalidade: (d.eltNacionalidade || '').trim(),
+      estado_civil: d.eltEstadoCivil || '',
+      profissao: (d.eltProfissao || '').trim(),
+      rg: (d.eltRg || '').trim(),
+      cpf: onlyDigits(d.eltCpf),
+      email: (d.eltEmail || '').trim(),
+      telefone: onlyDigits(d.eltTelefone),
+      endereco: enderecoParaPayloadEliteens(enderecoDoContratanteEliteens(d)),
+    },
+    participante: {
+      nome: (d.eltParNome || '').trim(),
+      nacionalidade: (d.eltParNacionalidade || '').trim(),
+      data_nascimento: d.eltParNascimento || '',
+      rg: rgDoParticipante || null,
+      cpf: onlyDigits(d.eltParCpf),
+      email: (d.eltParEmail || '').trim(),
+      telefone: onlyDigits(d.eltParTelefone),
+      mesmo_endereco_contratante: mesmoEndereco,
+      endereco: mesmoEndereco ? null : enderecoParaPayloadEliteens(enderecoDoParticipanteEliteens(d)),
+    },
+    turma: { codigo: (d.eltTurmaCodigo || '').trim().toUpperCase(), data_inicio: d.eltTurmaInicio || '' },
+    pagamento: {
+      modalidade: modalidadeDoEliteens(d),
+      forma: forma ? forma.forma : '',
+      dia_vencimento: diaDoVencimentoEliteens(d),
+      primeiro_vencimento: d.eltPrimeiroVencimento || '',
+      valor_total: total,
+      qtd_parcelas: parcelas,
+      valor_parcela: valorDaParcelaEliteens(total, parcelas),
+    },
+    autorizacao_instagram: !!d.eltInstagram,
+  };
+}
+
+// O que o servidor assina: o total e a forma de pagar, que é dinheiro. Mesma
+// forma do Casais: o total inteiro na entrada, sem cronograma (as parcelas vão no
+// bloco `eliteens`). Pessoas, turma e datas não vão.
+function valoresDoEliteens(payload, categoriaId, produtoId) {
+  const p = payload.pagamento;
+  return {
+    fluxo: 'eliteens',
+    categoria_id: categoriaId,
+    produto_id: produtoId,
+    negociado: false,
+    valor_total: p.valor_total,
+    valor_mensal: null,
+    entrada: p.valor_total,
+    cronograma: [],
+    protocolo: payload.id_venda,
+    eliteens: {
+      modalidade: p.modalidade,
+      forma: p.forma,
+      qtd_parcelas: p.qtd_parcelas,
+      valor_parcela: p.valor_parcela,
+    },
+  };
+}
+
 /* ===== Participante de evento (TSK-1763) =====
  * No passo Empresa, o consultor puxa pessoa e empresa de quem se inscreveu num
  * evento: pelo QR do crachá ou do ingresso (celular, com a câmera) ou pelo
@@ -2131,7 +2419,7 @@ function Logo() {
 }
 
 /* ===== Input de dinheiro (mesmo comportamento da negociação) ===== */
-function MoneyInput({ value, onChangeNumber, onCommit, disabled, placeholder, className }) {
+function MoneyInput({ id, value, onChangeNumber, onCommit, disabled, placeholder, className }) {
   const [focused, setFocused] = useState(false);
   const [buf, setBuf] = useState('');
   const startRef = useRef(0);
@@ -2140,7 +2428,7 @@ function MoneyInput({ value, onChangeNumber, onCommit, disabled, placeholder, cl
   const display = focused ? buf : (hasNum ? fmtMoneyPlain(num) : '');
   return (
     <input
-      className={className || 'inp'} type="text" inputMode="decimal" disabled={disabled} placeholder={placeholder}
+      id={id} className={className || 'inp'} type="text" inputMode="decimal" disabled={disabled} placeholder={placeholder}
       value={display}
       onFocus={() => { setFocused(true); setBuf(hasNum ? fmtMoneyPlain(num) : ''); startRef.current = hasNum ? num : 0; }}
       onBlur={() => { setFocused(false); if (onCommit) { const p = parseMoney(buf); const v = Number.isFinite(p) ? p : 0; if (Math.abs(v - (Number(startRef.current) || 0)) >= 0.005) onCommit(v); } }}
@@ -2986,6 +3274,11 @@ function App({ motivoAoAbrir }) {
     casEliteMarcado: false, casElite: conferenciaVaziaCasais(), casEliteAMao: '', casAviso: '',
     casForma: 'pix', casParcelas: 1, casData: '', casProtocolo: '', casFaltaNa: null,
     casEnviado: null,
+    // ----- Fluxo Eliteens (produto de fluxo próprio, TSK-1840) -----
+    // O contratante é sempre PF, e o endereço dele reaproveita os campos do
+    // Elite, do DH e do Casais, pelo motivo de lá. O resto (contratante,
+    // participante, turma e pagamento) é só daqui: `vendaEliteensEmBranco`.
+    ...vendaEliteensEmBranco(),
     sendState: 'idle', sendErr: '', sendErrHandled: false, protocol: '', response: null,
     pixState: 'idle', pixQrImg: '', pixCopiaCola: '', pixTxid: '', pixExpireAt: '', pixErr: '', pixCopied: false,
     // Negociação: `autorizacao` é { token, nome, email, papel } de quem liberou,
@@ -3160,6 +3453,8 @@ function App({ motivoAoAbrir }) {
   const isDhAval = fluxo === 'dh_avaliacao';
   // Fluxo Casais de Alta Performance: produto → contratante → casal → pagamento → resumo.
   const isCasais = fluxo === 'casais';
+  // Fluxo Eliteens: produto → contratante → participante → turma → pagamento → resumo.
+  const isEliteens = fluxo === 'eliteens';
   const steps = stepsDoFluxo(fluxo, cat);
   const ultimoStep = steps.length - 1;
   // Fluxo padrão: Empresa e Produto trocam de lugar em categoria `produtoPrimeiro`.
@@ -3222,16 +3517,19 @@ function App({ motivoAoAbrir }) {
   // ----- Campos -----
   const onField = (k, v) => {
     if (k === 'cnpj') v = maskCNPJ(v);
-    else if (k === 'repCpf' || k === 'apnCpf' || k === 'avalCpf' || k === 'casCpf') v = maskCPF(v);
-    else if (k === 'repTelefone' || k === 'casTelefone') v = maskPhone(v);
-    else if (k === 'cep') v = maskCEP(v);
-    else if (k === 'estado') v = maskUF(v);
+    else if (k === 'repCpf' || k === 'apnCpf' || k === 'avalCpf' || k === 'casCpf' || k === 'eltCpf' || k === 'eltParCpf') v = maskCPF(v);
+    else if (k === 'repTelefone' || k === 'casTelefone' || k === 'eltTelefone' || k === 'eltParTelefone') v = maskPhone(v);
+    else if (k === 'cep' || k === 'eltParCep') v = maskCEP(v);
+    else if (k === 'estado' || k === 'eltParUf') v = maskUF(v);
+    // O código da turma (ELT-2027-01) vai em maiúsculas, como a coordenação o escreve.
+    else if (k === 'eltTurmaCodigo') v = String(v || '').toUpperCase();
     const extra = {};
     // Trocar o CNPJ desfaz a caixa do Elite marcada à mão (TSK-1640): voltar ao
     // de antes não a traz marcada de volta. E o aviso de valor mudado era do
     // CNPJ anterior.
     if (k === 'cnpj') { extra.cnpjStatus = 'idle'; extra.cnpjErr = ''; extra.casEliteAMao = ''; extra.casAviso = ''; }
     if (k === 'cep') extra.cepStatus = 'idle';
+    if (k === 'eltParCep') extra.eltParCepStatus = 'idle';
     patch({ [k]: v, ...extra });
   };
 
@@ -3309,6 +3607,29 @@ function App({ motivoAoAbrir }) {
     } catch (e) {
       if (fimDeSessao(e) || geracao !== sessaoLobby.geracao) return;
       patch({ cepStatus: 'error' });
+    }
+  };
+  // O CEP do participante do Eliteens (TSK-1840), quando o endereço dele não é o
+  // do contratante: o mesmo webhook, nos campos dele. A resposta só entra se o
+  // CEP do campo ainda for o perguntado.
+  const validateCepParticipante = async () => {
+    const cep = s.eltParCep;
+    if (!isCEP(cep) || s.eltParCepStatus === 'loading') return;
+    const aindaEle = (d) => onlyDigits(d.eltParCep) === onlyDigits(cep);
+    patch({ eltParCepStatus: 'loading' });
+    const geracao = sessaoLobby.geracao;
+    try {
+      await confereSessao();
+      const r = await fetchCep(cep);
+      if (geracao !== sessaoLobby.geracao) return;
+      patch((d) => (!aindaEle(d) ? {} : {
+        eltParCepStatus: 'done', eltParLogradouro: r.logradouro || d.eltParLogradouro,
+        eltParComplemento: r.complemento || d.eltParComplemento, eltParBairro: r.bairro || d.eltParBairro,
+        eltParCidade: r.cidade || d.eltParCidade, eltParUf: r.estado || d.eltParUf, eltParCep: r.cep || d.eltParCep,
+      }));
+    } catch (e) {
+      if (fimDeSessao(e) || geracao !== sessaoLobby.geracao) return;
+      patch((d) => (!aindaEle(d) ? {} : { eltParCepStatus: 'error' }));
     }
   };
 
@@ -3815,6 +4136,55 @@ function App({ motivoAoAbrir }) {
     patch((d) => ({ casFaltaNa: null, step: Math.min(ultimoStep, d.step + 1) }));
   };
 
+  /* ----- Eliteens: contratante, participante, turma e pagamento -----
+   *
+   * O valor total é do consultor (livre); o resto da conta sai das funções do
+   * bloco ELITEENS (parcelas, modalidade, a parcela). O que falta em cada etapa
+   * sai das `faltasD*Eliteens`, e o "Continuar" com algo faltando não avança: diz
+   * o que falta.
+   */
+  const eltTotal = valorTotalDoEliteens(s);
+  const eltForma = formaEliteens(s.eltForma);
+  const eltParcelas = parcelasDoEliteens(s);
+  const eltParcelado = modalidadeDoEliteens(s) === 'parcelada';
+  const eltValorParcela = Number.isFinite(eltTotal) ? valorDaParcelaEliteens(eltTotal, eltParcelas) : NaN;
+  const eltFaltasContratante = faltasDoContratanteEliteens(s);
+  const eltFaltasParticipante = faltasDoParticipanteEliteens(s);
+  const eltFaltasTurma = faltasDaTurmaEliteens(s);
+  const eltFaltasPagamento = faltasDoPagamentoEliteens(s);
+  const eltContratanteValid = eltFaltasContratante.length === 0;
+  const eltParticipanteValid = eltFaltasParticipante.length === 0;
+  const eltTurmaValid = eltFaltasTurma.length === 0;
+  const eltPagamentoValid = eltFaltasPagamento.length === 0;
+  const eliteensEnvioConfigurado = !!ELITEENS_SEND_WEBHOOK_URL;
+  // Trocar a forma leva as parcelas para a faixa dela (o boleto parcelado começa
+  // em 2; Pix e boleto à vista são 1).
+  const setEltForma = (id) => patch((d) => {
+    const f = formaEliteens(id);
+    return { eltForma: id, eltParcelas: f && f.parcelavel ? Math.max(f.minimo, Number(d.eltParcelas) || f.minimo) : 1 };
+  });
+  // O primeiro vencimento sugere o dia das parcelas, se ele ainda não foi
+  // escolhido e existe em todo mês. Não troca um dia já escolhido.
+  const setEltPrimeiroVencimento = (v) => patch((d) => {
+    const dia = isDataISO(v) ? Number(v.slice(8, 10)) : NaN;
+    return {
+      eltPrimeiroVencimento: v,
+      ...(!d.eltDiaVencimento && dia >= 1 && dia <= ELITEENS_DIA_VENCIMENTO_MAX ? { eltDiaVencimento: String(dia) } : {}),
+    };
+  });
+  // O número do contrato nasce ao chegar ao Resumo, como no Casais, e muda se a
+  // forma de pagamento (o dígito P do protocolo) mudar.
+  useEffect(() => {
+    if (!isEliteens || s.screen !== 'flow' || s.step !== ultimoStep || !product) return;
+    const numero = numeroDoContratoEliteens(s.eltProtocolo, product, s.eltForma);
+    if (numero !== s.eltProtocolo) patch({ eltProtocolo: numero });
+  }, [isEliteens, s.screen, s.step, s.eltForma, product]);
+  // "Continuar" no Eliteens: com algo faltando, não avança e diz o quê.
+  const avancaEliteens = (faltas) => () => {
+    if (faltas.length) { patch({ eltFaltaNa: s.step }); return; }
+    patch((d) => ({ eltFaltaNa: null, step: Math.min(ultimoStep, d.step + 1) }));
+  };
+
   // ----- Payload + envio (`enviaVenda` → SEND_WEBHOOK_URL) -----
   const buildPayload = (departamento) => {
     const nowIso = new Date().toISOString();
@@ -4252,6 +4622,50 @@ function App({ motivoAoAbrir }) {
     }
   };
 
+  /* ----- Envio do Eliteens (webhook próprio, vazio nesta entrega) -----
+   * O payload é o JSON combinado com o n8n (`payloadDoEliteens`), e o que o
+   * servidor assina sai dele (`valoresDoEliteens`), mais as três chaves do
+   * comprovante, como no Casais. O número do contrato é o que o Resumo mostrou.
+   * Com o ELITEENS_SEND_WEBHOOK_URL vazio, o "Finalizar" nem fica habilitado.
+   */
+  const finalizeEliteens = async () => {
+    if (!eltContratanteValid || !eltParticipanteValid || !eltTurmaValid || !eltPagamentoValid
+      || !eliteensEnvioConfigurado || s.sendState === 'sending') return;
+    const geracao = sessaoLobby.geracao;
+    // O número que o Resumo mostrou. Se o dia virou com o Resumo aberto, ele
+    // muda (o AAMMDD é a data da venda): o envio para e mostra o novo.
+    const protocolo = numeroDoContratoEliteens(s.eltProtocolo, product, s.eltForma);
+    if (s.eltProtocolo && protocolo !== s.eltProtocolo) {
+      patch({
+        eltProtocolo: protocolo,
+        eltAviso: `O dia virou desde que o Resumo abriu, e o número do contrato passou a ser ${protocolo}. Confira e finalize de novo.`,
+      });
+      return;
+    }
+    patch({ sendState: 'sending', sendErr: '', sendErrHandled: false, eltAviso: '' });
+    try {
+      const payload = payloadDoEliteens(s, protocolo);
+      const valores = valoresDoEliteens(payload, cat ? cat.id : '', product ? product.id : '');
+      const enviada = await enviaEsta({ url: ELITEENS_SEND_WEBHOOK_URL, payload, valores, geracao }, protocolo);
+      if (!enviada) return;
+      patch({
+        screen: 'success', response: enviada.resposta || {}, protocol: protocolo, sendState: 'idle', autorizacao: null,
+        // Retrato do que saiu, para a tela de sucesso.
+        eltEnviado: {
+          contratante: payload.contratante.nome,
+          participante: payload.participante.nome,
+          turma: payload.turma.codigo,
+          total: payload.pagamento.valor_total,
+          forma: eltForma ? eltForma.label : '',
+          parcelas: payload.pagamento.qtd_parcelas,
+          valorParcela: payload.pagamento.valor_parcela,
+        },
+      });
+    } catch (e) {
+      patch({ sendState: 'error', sendErr: e && e.message ? e.message : 'Erro ao enviar. Tente novamente.', sendErrHandled: !!(e && e.handled) });
+    }
+  };
+
   const finalize = async () => {
     if (!pagamentoValid || !departamentoOk || s.sendState === 'sending') return;
     const geracao = sessaoLobby.geracao;
@@ -4312,6 +4726,7 @@ function App({ motivoAoAbrir }) {
     casParticipantes: [novoParticipanteCasais(), novoParticipanteCasais()],
     casEliteMarcado: false, casElite: conferenciaVaziaCasais(), casEliteAMao: '', casAviso: '',
     casForma: 'pix', casParcelas: 1, casData: '', casProtocolo: '', casFaltaNa: null, casEnviado: null,
+    ...vendaEliteensEmBranco(),
     sendState: 'idle', sendErr: '', sendErrHandled: false, protocol: '', response: null,
     pixState: 'idle', pixQrImg: '', pixCopiaCola: '', pixTxid: '', pixExpireAt: '', pixErr: '', pixCopied: false,
     // Atendimento novo não herda autorização (e o "sair" passa por aqui).
@@ -4606,7 +5021,7 @@ function App({ motivoAoAbrir }) {
                 {p.flow ? (
                   <>
                     <div style={{ font: '600 13px var(--font-primary)', color: 'var(--primary)', whiteSpace: 'nowrap' }}>Formulário próprio</div>
-                    <div style={{ font: '400 11px var(--font-secondary)', color: 'var(--text-muted)', marginTop: 2 }}>{p.flow === 'dh_avaliacao' ? 'valores por item' : p.flow === 'casais' ? 'cheio ou Elite Empresarial' : 'valores por vaga'}</div>
+                    <div style={{ font: '400 11px var(--font-secondary)', color: 'var(--text-muted)', marginTop: 2 }}>{p.flow === 'dh_avaliacao' ? 'valores por item' : p.flow === 'casais' ? 'cheio ou Elite Empresarial' : p.flow === 'eliteens' ? 'valor definido na venda' : 'valores por vaga'}</div>
                   </>
                 ) : (
                   <>
@@ -5922,8 +6337,11 @@ function App({ motivoAoAbrir }) {
    */
 
   // "Para continuar, falta: …" — só depois de o consultor clicar em Continuar
-  // nesta etapa, e some sozinho à medida que ele preenche.
-  const renderFaltasCasais = (faltas) => (s.casFaltaNa === s.step && faltas.length > 0 && (
+  // nesta etapa (`faltaNa`: a etapa do clique), e some sozinho à medida que ele
+  // preenche. O do Casais e o do Eliteens (TSK-1840).
+  const renderFaltasCasais = (faltas) => renderFaltasNa(s.casFaltaNa, faltas);
+  const renderFaltasEliteens = (faltas) => renderFaltasNa(s.eltFaltaNa, faltas);
+  const renderFaltasNa = (faltaNa, faltas) => (faltaNa === s.step && faltas.length > 0 && (
     <div role="alert" data-faltas style={{ marginTop: 18, display: 'flex', gap: 10, alignItems: 'flex-start', padding: '14px 16px', borderRadius: 12, background: 'rgba(255,193,7,.1)', border: '1px solid rgba(255,193,7,.35)' }}>
       <span className="ms-icon" style={{ fontSize: 20, color: 'var(--warning)' }}>error</span>
       <div style={{ font: '400 13px/1.5 var(--font-secondary)', color: 'var(--text-secondary)' }}>
@@ -6317,8 +6735,358 @@ function App({ motivoAoAbrir }) {
     );
   };
 
+  /* ===================================================================== */
+  /* ===  ELITEENS — fluxo próprio do produto (6 etapas, TSK-1840)       === */
+  /* ===================================================================== */
+  /* Produto → Contratante → Participante → Turma → Pagamento → Resumo. A etapa
+   * Produto é a lista da categoria (`renderProduto`), como no Casais.
+   */
+  const cabecalhoEliteens = (titulo, texto, comProduto) => (
+    <div style={{ marginBottom: 22 }}>
+      {comProduto && <span style={{ font: '600 11px var(--font-primary)', letterSpacing: '.1em', textTransform: 'uppercase', color: colors.iconFg }}>{product ? product.name : cat.name}</span>}
+      <h2 style={{ font: '700 26px var(--font-primary)', letterSpacing: '-.02em', margin: comProduto ? '6px 0 6px' : '0 0 6px', color: 'var(--text)' }}>{titulo}</h2>
+      <p style={{ font: '400 14px var(--font-secondary)', color: 'var(--text-muted)', margin: 0 }}>{texto}</p>
+    </div>
+  );
+  const avisoAmarelo = (icone, texto, extra) => (
+    <div role="status" {...extra} style={{ marginTop: 12, display: 'inline-flex', alignItems: 'center', gap: 7, font: '500 12.5px var(--font-secondary)', color: 'var(--warning)', background: 'rgba(255,193,7,.1)', border: '1px solid rgba(255,193,7,.35)', padding: '7px 12px', borderRadius: 8 }}>
+      <span className="ms-icon" style={{ fontSize: 16 }}>{icone}</span>{texto}
+    </div>
+  );
+  const enderecoEmTexto = (e) => [
+    [(e.logradouro || '').trim(), (e.numero || '').trim()].filter(Boolean).join(', '),
+    (e.complemento || '').trim(),
+    (e.bairro || '').trim(),
+    [(e.cidade || '').trim(), (e.uf || '').toUpperCase()].filter(Boolean).join('/'),
+    e.cep,
+  ].filter(Boolean).join(' - ') || '—';
+
+  // Etapa 2 — Contratante: o responsável, sempre pessoa física. Identificação,
+  // contato e endereço completo (com a busca do CEP).
+  const renderEliteensContratante = () => (
+    <>
+      {cabecalhoEliteens('Dados do contratante', 'O responsável pela contratação, sempre pessoa física. O jovem que vai participar vem na próxima etapa.', true)}
+
+      <div className="card" style={{ marginBottom: 18 }}>
+        <div className="sec-title" style={{ marginBottom: 16 }}>Identificação</div>
+        <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 14 }}>
+          <Field id="elt-nome" label="Nome completo" required value={s.eltNome} onChange={(v) => onField('eltNome', v)} placeholder="Nome do responsável" />
+          <Field id="elt-cpf" label="CPF" required value={s.eltCpf} onChange={(v) => onField('eltCpf', v)} mask={maskCPF} placeholder="000.000.000-00" inputMode="numeric" />
+        </div>
+        {avisoCpfInvalido(s.eltCpf)}
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14, marginTop: 14 }}>
+          <Field id="elt-nacionalidade" label="Nacionalidade" required value={s.eltNacionalidade} onChange={(v) => onField('eltNacionalidade', v)} placeholder="brasileira" />
+          <div>
+            <label className="lbl" htmlFor="elt-estado-civil">Estado civil<span style={{ color: 'var(--primary)' }}> *</span></label>
+            <select id="elt-estado-civil" className="inp" style={{ height: 46 }} value={s.eltEstadoCivil} onChange={(e) => patch({ eltEstadoCivil: e.target.value })}>
+              <option value="">Selecione…</option>
+              {ESTADOS_CIVIS.map((e) => <option key={e} value={e}>{e}</option>)}
+            </select>
+          </div>
+          <Field id="elt-profissao" label="Profissão" required value={s.eltProfissao} onChange={(v) => onField('eltProfissao', v)} placeholder="Profissão" />
+          <Field id="elt-rg" label="RG" required value={s.eltRg} onChange={(v) => onField('eltRg', v)} placeholder="Número do RG" />
+        </div>
+      </div>
+
+      <div className="card" style={{ marginBottom: 18 }}>
+        <div className="sec-title" style={{ marginBottom: 16 }}>Contato</div>
+        <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 14 }}>
+          <Field id="elt-email" label="E-mail" required type="email" value={s.eltEmail} onChange={(v) => onField('eltEmail', v)} placeholder="email@exemplo.com.br" />
+          <Field id="elt-telefone" label="Telefone" required value={s.eltTelefone} onChange={(v) => onField('eltTelefone', v)} mask={maskPhone} placeholder="(00) 00000-0000" inputMode="tel" />
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="sec-title" style={{ marginBottom: 16 }}>Endereço</div>
+        <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 14 }}>
+          <Field id="elt-cep" label="CEP" required value={s.cep} onChange={(v) => onField('cep', v)} mask={maskCEP} placeholder="00000-000" inputMode="numeric"
+            action={{ icon: 'search', label: 'Buscar endereço pelo CEP', onClick: validateCep, loading: s.cepStatus === 'loading', disabled: !isCEP(s.cep) || s.cepStatus === 'loading' }} />
+          <div />
+          <Field id="elt-logradouro" label="Endereço (logradouro)" required value={s.endereco} onChange={(v) => onField('endereco', v)} placeholder="Rua, avenida, etc." />
+          <Field id="elt-numero" label="Número" required value={s.numero} onChange={(v) => onField('numero', v)} placeholder="123" />
+          <Field id="elt-complemento" label="Complemento" optional value={s.complemento} onChange={(v) => onField('complemento', v)} placeholder="Apto, bloco…" />
+          <Field id="elt-bairro" label="Bairro" required value={s.bairro} onChange={(v) => onField('bairro', v)} placeholder="Bairro" />
+          <Field id="elt-cidade" label="Cidade" required value={s.cidade} onChange={(v) => onField('cidade', v)} placeholder="Cidade" />
+          <Field id="elt-uf" label="Estado (UF)" required value={s.estado} onChange={(v) => onField('estado', v)} mask={maskUF} placeholder="SP" />
+        </div>
+        {s.cepStatus === 'error' && avisoAmarelo('error', 'Não foi possível consultar o CEP. Preencha o endereço manualmente.')}
+      </div>
+      {renderFaltasEliteens(eltFaltasContratante)}
+    </>
+  );
+
+  // Etapa 3 — Participante: o jovem. O RG é opcional; o CPF não pode ser o do
+  // contratante; o endereço é o do contratante, a não ser que a caixa seja
+  // desmarcada. E a autorização de uso de imagem no Instagram (padrão: não).
+  const renderEliteensParticipante = () => {
+    const mesmoCpf = isCPF(s.eltParCpf) && onlyDigits(s.eltParCpf) === onlyDigits(s.eltCpf);
+    const idade = idadeEm(s.eltParNascimento);
+    const caixa = (id, marcado, aoMarcar, texto, dados) => (
+      <label htmlFor={id} {...dados} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '12px 14px', borderRadius: 10, cursor: 'pointer', background: marcado ? 'var(--primary-subtle)' : 'var(--surface-elevated)', border: '1.5px solid ' + (marcado ? 'rgba(199,164,68,.45)' : 'var(--border-light)') }}>
+        <input id={id} type="checkbox" checked={marcado} onChange={(e) => aoMarcar(e.target.checked)} style={{ width: 18, height: 18, accentColor: '#C7A444', flexShrink: 0 }} />
+        <span style={{ font: '600 13.5px var(--font-primary)', color: 'var(--text)' }}>{texto}</span>
+      </label>
+    );
+    return (
+      <>
+        {cabecalhoEliteens('Participante', 'O jovem que vai participar do programa.')}
+
+        <div className="card" style={{ marginBottom: 18 }}>
+          <div className="sec-title" style={{ marginBottom: 16 }}>Identificação</div>
+          <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 14 }}>
+            <Field id="elt-par-nome" label="Nome completo" required value={s.eltParNome} onChange={(v) => onField('eltParNome', v)} placeholder="Nome do participante" />
+            <Field id="elt-par-cpf" label="CPF" required value={s.eltParCpf} onChange={(v) => onField('eltParCpf', v)} mask={maskCPF} placeholder="000.000.000-00" inputMode="numeric" />
+          </div>
+          {avisoCpfInvalido(s.eltParCpf)}
+          {mesmoCpf && avisoAmarelo('group_off', 'O CPF do participante é o mesmo do contratante: confira.', { 'data-mesmo-cpf': true })}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 14, marginTop: 14 }}>
+            <Field id="elt-par-nacionalidade" label="Nacionalidade" required value={s.eltParNacionalidade} onChange={(v) => onField('eltParNacionalidade', v)} placeholder="brasileira" />
+            <div>
+              <label className="lbl" htmlFor="elt-par-nascimento">Data de nascimento<span style={{ color: 'var(--primary)' }}> *</span></label>
+              <input id="elt-par-nascimento" className="inp" type="date" max={todayISO()} value={s.eltParNascimento} onChange={(e) => patch({ eltParNascimento: e.target.value })} />
+              {Number.isFinite(idade) && idade >= 0 && <div data-idade style={{ font: '400 11.5px var(--font-secondary)', color: 'var(--text-muted)', marginTop: 6 }}>{idade} {idade === 1 ? 'ano' : 'anos'}</div>}
+            </div>
+            <Field id="elt-par-rg" label="RG" optional value={s.eltParRg} onChange={(v) => onField('eltParRg', v)} placeholder="Se tiver" />
+          </div>
+        </div>
+
+        <div className="card" style={{ marginBottom: 18 }}>
+          <div className="sec-title" style={{ marginBottom: 16 }}>Contato</div>
+          <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 14 }}>
+            <Field id="elt-par-email" label="E-mail" required type="email" value={s.eltParEmail} onChange={(v) => onField('eltParEmail', v)} placeholder="email@exemplo.com.br" />
+            <Field id="elt-par-telefone" label="Telefone" required value={s.eltParTelefone} onChange={(v) => onField('eltParTelefone', v)} mask={maskPhone} placeholder="(00) 00000-0000" inputMode="tel" />
+          </div>
+        </div>
+
+        <div className="card" style={{ marginBottom: 18 }}>
+          <div className="sec-title" style={{ marginBottom: 16 }}>Endereço</div>
+          {caixa('elt-par-mesmo-endereco', !!s.eltParMesmoEndereco, (marcado) => patch({ eltParMesmoEndereco: marcado }), 'Mesmo endereço do contratante')}
+          {s.eltParMesmoEndereco ? (
+            <div data-endereco-do-contratante style={{ font: '400 12.5px var(--font-secondary)', color: 'var(--text-muted)', marginTop: 10, overflowWrap: 'anywhere' }}>
+              {enderecoEmTexto(enderecoDoContratanteEliteens(s))}
+            </div>
+          ) : (
+            <>
+              <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 14, marginTop: 16 }}>
+                <Field id="elt-par-cep" label="CEP" required value={s.eltParCep} onChange={(v) => onField('eltParCep', v)} mask={maskCEP} placeholder="00000-000" inputMode="numeric"
+                  action={{ icon: 'search', label: 'Buscar endereço do participante pelo CEP', onClick: validateCepParticipante, loading: s.eltParCepStatus === 'loading', disabled: !isCEP(s.eltParCep) || s.eltParCepStatus === 'loading' }} />
+                <div />
+                <Field id="elt-par-logradouro" label="Endereço (logradouro)" required value={s.eltParLogradouro} onChange={(v) => onField('eltParLogradouro', v)} placeholder="Rua, avenida, etc." />
+                <Field id="elt-par-numero" label="Número" required value={s.eltParNumero} onChange={(v) => onField('eltParNumero', v)} placeholder="123" />
+                <Field id="elt-par-complemento" label="Complemento" optional value={s.eltParComplemento} onChange={(v) => onField('eltParComplemento', v)} placeholder="Apto, bloco…" />
+                <Field id="elt-par-bairro" label="Bairro" required value={s.eltParBairro} onChange={(v) => onField('eltParBairro', v)} placeholder="Bairro" />
+                <Field id="elt-par-cidade" label="Cidade" required value={s.eltParCidade} onChange={(v) => onField('eltParCidade', v)} placeholder="Cidade" />
+                <Field id="elt-par-uf" label="Estado (UF)" required value={s.eltParUf} onChange={(v) => onField('eltParUf', v)} mask={maskUF} placeholder="SP" />
+              </div>
+              {s.eltParCepStatus === 'error' && avisoAmarelo('error', 'Não foi possível consultar o CEP. Preencha o endereço manualmente.')}
+            </>
+          )}
+        </div>
+
+        <div className="card">
+          <div className="sec-title" style={{ marginBottom: 16 }}>Uso de imagem</div>
+          {caixa('elt-instagram', !!s.eltInstagram, (marcado) => patch({ eltInstagram: marcado }), 'Autoriza o uso de imagem do participante no Instagram')}
+          <div style={{ font: '400 12px var(--font-secondary)', color: 'var(--text-muted)', marginTop: 8 }}>Desmarcada, a autorização vai como "não".</div>
+        </div>
+        {renderFaltasEliteens(eltFaltasParticipante)}
+      </>
+    );
+  };
+
+  // Etapa 4 — Turma: código e data de início, digitados (não há lista).
+  const renderEliteensTurma = () => (
+    <>
+      {cabecalhoEliteens('Turma', 'O código e a data de início da turma, como a coordenação passou.')}
+      <div className="card">
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
+          <Field id="elt-turma-codigo" label="Código da turma" required value={s.eltTurmaCodigo} onChange={(v) => onField('eltTurmaCodigo', v)} placeholder="ELT-2027-01" />
+          <div>
+            <label className="lbl" htmlFor="elt-turma-inicio">Data de início<span style={{ color: 'var(--primary)' }}> *</span></label>
+            <input id="elt-turma-inicio" className="inp" type="date" value={s.eltTurmaInicio} onChange={(e) => patch({ eltTurmaInicio: e.target.value })} />
+          </div>
+        </div>
+      </div>
+      {renderFaltasEliteens(eltFaltasTurma)}
+    </>
+  );
+
+  // Etapa 5 — Pagamento: o valor total (livre), a forma, as parcelas e os
+  // vencimentos.
+  const renderEliteensPagamento = () => (
+    <>
+      {cabecalhoEliteens('Pagamento', `Valor total do contrato, forma de pagamento e vencimentos. Pix à vista; boleto à vista ou parcelado; cartão em até ${ELITEENS_MAX_PARCELAS}×.`)}
+
+      <div className="card" style={{ padding: '20px 22px', marginBottom: 16 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
+          <span className="ms-icon" style={{ fontSize: 18, color: 'var(--primary)' }}>sell</span>
+          <span className="sec-title" style={{ fontSize: 13, letterSpacing: '.06em' }}>Valor total do contrato</span>
+        </div>
+        <label className="lbl" htmlFor="elt-valor">Valor total<span style={{ color: 'var(--primary)' }}> *</span></label>
+        <div style={{ display: 'flex', alignItems: 'center', height: 46, borderRadius: 8, background: 'var(--surface-elevated)', border: '1px solid var(--border-light)', padding: '0 12px', gap: 6, maxWidth: 320 }}>
+          <span style={{ font: "600 13px 'Roboto'", color: 'var(--text-muted)' }}>R$</span>
+          <MoneyInput id="elt-valor" className="" value={s.eltValor} onChangeNumber={(n) => patch({ eltValor: Number.isFinite(n) ? round2(n) : NaN })} placeholder="0,00" />
+        </div>
+        <div style={{ font: '400 12px var(--font-secondary)', color: 'var(--text-muted)', marginTop: 8 }}>Valor livre: digitado por você, sem tabela e sem autorização de gerente.</div>
+      </div>
+
+      <div className="card" style={{ padding: '20px 22px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 14 }}>
+          <span className="ms-icon" style={{ fontSize: 18, color: 'var(--primary)' }}>payments</span>
+          <span className="sec-title" style={{ fontSize: 13, letterSpacing: '.06em' }}>Forma de pagamento</span>
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12 }}>
+          {FORMAS_ELITEENS.map((f) => {
+            const on = s.eltForma === f.id;
+            return (
+              <button key={f.id} type="button" onClick={() => setEltForma(f.id)} aria-pressed={on}
+                style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '14px 16px', borderRadius: 12, cursor: 'pointer', background: on ? 'var(--primary-subtle)' : 'var(--surface-elevated)', border: '1.5px solid ' + (on ? 'rgba(199,164,68,.45)' : 'var(--border-light)') }}>
+                <IconeForma icone={f.icone} size={20} color={on ? 'var(--primary)' : 'var(--text-muted)'} />
+                <span style={{ font: '600 14px var(--font-primary)', color: on ? 'var(--primary)' : 'var(--text-secondary)' }}>{f.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 14, marginTop: 18, alignItems: 'end' }}>
+          {eltForma && eltForma.parcelavel ? (
+            <div>
+              <label className="lbl" htmlFor="elt-parcelas">Parcelas</label>
+              <select id="elt-parcelas" className="inp" style={{ height: 46 }} value={eltParcelas} onChange={(e) => patch({ eltParcelas: Number(e.target.value) })}>
+                {Array.from({ length: ELITEENS_MAX_PARCELAS - eltForma.minimo + 1 }, (_, i) => i + eltForma.minimo).map((n) => (
+                  <option key={n} value={n}>{n}× {n === 1 ? '(à vista)' : Number.isFinite(eltTotal) && eltTotal > 0 ? `de ${fmt(valorDaParcelaEliteens(eltTotal, n))}` : ''}</option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            <div style={{ height: 46, display: 'flex', alignItems: 'center', gap: 7, font: '400 12.5px var(--font-secondary)', color: 'var(--text-muted)' }}>
+              <span className="ms-icon" style={{ fontSize: 16 }}>info</span>
+              À vista: um pagamento só.
+            </div>
+          )}
+          {eltParcelado && (
+            <div>
+              <label className="lbl" htmlFor="elt-dia">Dia de vencimento<span style={{ color: 'var(--primary)' }}> *</span></label>
+              <select id="elt-dia" className="inp" style={{ height: 46 }} value={s.eltDiaVencimento} onChange={(e) => patch({ eltDiaVencimento: e.target.value })}>
+                <option value="">Selecione…</option>
+                {Array.from({ length: ELITEENS_DIA_VENCIMENTO_MAX }, (_, i) => i + 1).map((n) => <option key={n} value={String(n)}>Dia {n}</option>)}
+              </select>
+            </div>
+          )}
+          <div>
+            <label className="lbl" htmlFor="elt-vencimento">{eltParcelado ? 'Primeiro vencimento' : 'Data de vencimento'}<span style={{ color: 'var(--primary)' }}> *</span></label>
+            <input id="elt-vencimento" className="inp" type="date" value={s.eltPrimeiroVencimento} onChange={(e) => setEltPrimeiroVencimento(e.target.value)} />
+          </div>
+        </div>
+
+        <div style={{ marginTop: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '12px 14px', borderRadius: 10, background: 'var(--surface-elevated)', border: '1px solid var(--border-light)' }}>
+          <span data-parcela-eliteens style={{ font: '500 13px var(--font-secondary)', color: 'var(--text-secondary)' }}>
+            {eltParcelas > 1 ? `${eltParcelas}× de ${Number.isFinite(eltValorParcela) ? fmt(eltValorParcela) : '—'}` : 'Pagamento único'}
+          </span>
+          <span style={{ font: "700 15px 'Roboto'", color: 'var(--primary)' }}>{Number.isFinite(eltTotal) ? fmt(eltTotal) : '—'}</span>
+        </div>
+      </div>
+      {renderFaltasEliteens(eltFaltasPagamento)}
+    </>
+  );
+
+  // Etapa 6 — Resumo do Eliteens, com o número do contrato.
+  const renderEliteensResumo = () => {
+    const idade = idadeEm(s.eltParNascimento);
+    const bloco = (titulo, etapa, linhas) => (
+      <div className="card" style={{ padding: 20 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
+          <span className="sec-title" style={{ fontSize: 12 }}>{titulo}</span>
+          <button className="linkbtn" onClick={() => goStep(etapa)}>Editar</button>
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px 24px' }}>
+          {linhas.map(([k, v, largo, dado]) => (
+            <div key={k} style={{ gridColumn: largo ? 'span 2' : undefined }}>
+              <div style={{ font: '400 11px var(--font-secondary)', color: 'var(--text-muted)' }}>{k}</div>
+              <div {...(dado ? { [dado]: true } : {})} style={{ font: '500 13.5px var(--font-secondary)', color: 'var(--text)', marginTop: 2, overflowWrap: 'anywhere' }}>{v}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+    return (
+      <>
+        {cabecalhoEliteens('Confirme o pedido', 'Revise as informações antes de finalizar o cadastro.')}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {s.eltAviso && (
+            <div role="status" style={{ display: 'flex', alignItems: 'flex-start', gap: 8, font: '500 13px/1.5 var(--font-secondary)', color: 'var(--warning)', background: 'rgba(255,193,7,.1)', border: '1px solid rgba(255,193,7,.35)', padding: '10px 14px', borderRadius: 10 }}>
+              <span className="ms-icon" style={{ fontSize: 18 }}>sync_problem</span>{s.eltAviso}
+            </div>
+          )}
+          <div className="card" style={{ padding: '16px 20px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+            <span className="sec-title" style={{ fontSize: 12 }}>Número do contrato</span>
+            <span data-numero-contrato style={{ font: "700 16px 'Roboto'", color: 'var(--primary)', letterSpacing: '.04em' }}>{s.eltProtocolo || '—'}</span>
+          </div>
+
+          {bloco('Contratante', 1, [
+            ['Nome', (s.eltNome || '').trim() || '—'],
+            ['CPF', s.eltCpf || '—'],
+            ['Nacionalidade', (s.eltNacionalidade || '').trim() || '—'],
+            ['Estado civil', s.eltEstadoCivil || '—'],
+            ['Profissão', (s.eltProfissao || '').trim() || '—'],
+            ['RG', (s.eltRg || '').trim() || '—'],
+            ['E-mail', (s.eltEmail || '').trim() || '—'],
+            ['Telefone', s.eltTelefone || '—'],
+            ['Endereço', enderecoEmTexto(enderecoDoContratanteEliteens(s)), true],
+          ])}
+
+          {bloco('Participante', 2, [
+            ['Nome', (s.eltParNome || '').trim() || '—'],
+            ['CPF', s.eltParCpf || '—'],
+            ['Nacionalidade', (s.eltParNacionalidade || '').trim() || '—'],
+            ['Nascimento', s.eltParNascimento ? `${dmy(s.eltParNascimento)}${Number.isFinite(idade) && idade >= 0 ? ` (${idade} ${idade === 1 ? 'ano' : 'anos'})` : ''}` : '—', false, 'data-nascimento-resumo'],
+            ['RG', (s.eltParRg || '').trim() || 'Não informado', false, 'data-rg-resumo'],
+            ['E-mail', (s.eltParEmail || '').trim() || '—'],
+            ['Telefone', s.eltParTelefone || '—'],
+            ['Endereço', s.eltParMesmoEndereco ? 'O mesmo do contratante' : enderecoEmTexto(enderecoDoParticipanteEliteens(s)), true, 'data-endereco-participante-resumo'],
+            ['Uso de imagem no Instagram', s.eltInstagram ? 'Sim' : 'Não', true, 'data-instagram-resumo'],
+          ])}
+
+          {bloco('Turma', 3, [
+            ['Código', (s.eltTurmaCodigo || '').trim() || '—', false, 'data-turma-resumo'],
+            ['Início', dmy(s.eltTurmaInicio)],
+          ])}
+
+          {bloco('Valor e pagamento', 4, [
+            ['Valor total', Number.isFinite(eltTotal) ? fmt(eltTotal) : '—', false, 'data-valor-resumo'],
+            ['Forma', `${eltForma ? eltForma.label : '—'}${eltForma && eltForma.id === 'cartao' && eltParcelas === 1 ? ' · à vista' : ''}`],
+            ['Parcelas', eltParcelas > 1 ? `${eltParcelas}× de ${fmt(eltValorParcela)}` : `1× de ${Number.isFinite(eltTotal) ? fmt(eltTotal) : '—'} (à vista)`, false, 'data-parcelas-resumo'],
+            ...(eltParcelado ? [['Dia de vencimento', s.eltDiaVencimento ? `Todo dia ${s.eltDiaVencimento}` : '—']] : []),
+            [eltParcelado ? 'Primeiro vencimento' : 'Vencimento', dmy(s.eltPrimeiroVencimento)],
+          ])}
+
+          {/* Envio bloqueado: a URL do webhook do Eliteens ainda não foi definida
+              (vazia nesta entrega, decisão do dono de 09/12/2026). */}
+          {!eliteensEnvioConfigurado && (
+            <div data-envio-nao-configurado style={{ display: 'flex', gap: 10, alignItems: 'flex-start', padding: '14px 16px', borderRadius: 12, background: 'rgba(255,193,7,.1)', border: '1px solid rgba(255,193,7,.35)' }} role="alert">
+              <span className="ms-icon" style={{ fontSize: 20, color: 'var(--warning)' }}>warning</span>
+              <div style={{ font: '400 13px/1.5 var(--font-secondary)', color: 'var(--text-secondary)' }}>
+                <strong style={{ color: 'var(--text)', display: 'block' }}>Envio do Eliteens ainda não configurado.</strong>
+                O webhook deste fluxo não foi definido nesta versão. Avise a equipe técnica — a venda não pode ser enviada até lá.
+              </div>
+            </div>
+          )}
+
+          {s.sendState === 'error' && (
+            <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start', padding: '14px 16px', borderRadius: 12, background: 'rgba(220,53,69,.1)', border: '1px solid rgba(220,53,69,.35)' }} role="alert">
+              <span className="ms-icon" style={{ fontSize: 20, color: 'var(--danger)' }}>error</span>
+              <div style={{ font: '400 13px var(--font-secondary)', color: 'var(--text-secondary)' }}>
+                <strong style={{ color: 'var(--text)', display: 'block' }}>{s.sendErrHandled ? 'Não foi possível enviar.' : 'Não conseguimos enviar.'}</strong>
+                {s.sendErrHandled ? s.sendErr : `${s.sendErr} Verifique a conexão e tente novamente.`}
+              </div>
+            </div>
+          )}
+        </div>
+      </>
+    );
+  };
+
   const renderResumo = () => {
-    const parcelasLabel = s.parcelas.length === 0 ? 'Sem parcelas (à vista)' : s.parcelas.length + (parcelasUniformes ? ('× de ' + fmt(s.parcelas[0] ? s.parcelas[0].valor : 0)) : ' parcelas personalizadas');
+    const parcelasLabel =s.parcelas.length === 0 ? 'Sem parcelas (à vista)' : s.parcelas.length + (parcelasUniformes ? ('× de ' + fmt(s.parcelas[0] ? s.parcelas[0].valor : 0)) : ' parcelas personalizadas');
     return (
       <>
         <div style={{ marginBottom: 22 }}>
@@ -6515,6 +7283,24 @@ function App({ motivoAoAbrir }) {
                 <div key={k} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '9px 0', borderTop: '1px solid var(--border-light)' }}><span style={{ font: '400 13px var(--font-secondary)', color: 'var(--text-secondary)', flexShrink: 0 }}>{k}</span><span style={{ font: "600 13.5px 'Roboto'", color: 'var(--text)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{v}</span></div>
               ))}
             </>
+          ) : (isEliteens && product) ? (
+            <>
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, marginBottom: 18 }}>
+                <div style={{ width: 42, height: 42, borderRadius: 12, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: colors.iconBg, color: colors.iconFg }}><span className="ms-icon" style={{ fontSize: 22 }}>{product.icon}</span></div>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ font: '600 14.5px var(--font-primary)', color: 'var(--text)', lineHeight: 1.3 }}>{product.name}</div>
+                  <div style={{ font: '400 12px var(--font-secondary)', color: 'var(--text-muted)', marginTop: 3, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{(s.eltNome || '').trim() || 'Contratante a definir'}</div>
+                </div>
+              </div>
+              {[
+                ['Participante', (s.eltParNome || '').trim().split(/\s+/)[0] || '—'],
+                ['Turma', (s.eltTurmaCodigo || '').trim() || '—'],
+                ['Valor', Number.isFinite(eltTotal) ? fmt(eltTotal) : '—'],
+                ['Pagamento', `${eltForma ? eltForma.label : '—'}${eltParcelas > 1 ? ` · ${eltParcelas}×` : ''}`],
+              ].map(([k, v]) => (
+                <div key={k} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '9px 0', borderTop: '1px solid var(--border-light)' }}><span style={{ font: '400 13px var(--font-secondary)', color: 'var(--text-secondary)', flexShrink: 0 }}>{k}</span><span style={{ font: "600 13.5px 'Roboto'", color: 'var(--text)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{v}</span></div>
+              ))}
+            </>
           ) : (isDh && product) ? (
             <>
               <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, marginBottom: 18 }}>
@@ -6608,6 +7394,21 @@ function App({ motivoAoAbrir }) {
       primaryAction = finalizeCasais;
       enabled = casContratanteValid && casCasalValid && casPagamentoValid && casaisEnvioConfigurado && !sending;
     }
+  } else if (isEliteens) {
+    // Eliteens: Produto → Contratante → Participante → Turma → Pagamento →
+    // Resumo. Sem Pix in-app, sem cronograma e sem autorização: o valor é livre.
+    // O "Continuar" com algo faltando não avança e diz o que falta.
+    if (s.step === 0) enabled = !!product;
+    else if (s.step === 1) primaryAction = avancaEliteens(eltFaltasContratante);
+    else if (s.step === 2) primaryAction = avancaEliteens(eltFaltasParticipante);
+    else if (s.step === 3) primaryAction = avancaEliteens(eltFaltasTurma);
+    else if (s.step === 4) primaryAction = avancaEliteens(eltFaltasPagamento);
+    else {
+      primaryLabel = sending ? 'Enviando…' : 'Finalizar cadastro';
+      primaryIcon = 'check';
+      primaryAction = finalizeEliteens;
+      enabled = eltContratanteValid && eltParticipanteValid && eltTurmaValid && eltPagamentoValid && eliteensEnvioConfigurado && !sending;
+    }
   } else if (s.step === etapaEmpresa) enabled = empresaValid && departamentoOk;
   else if (s.step === etapaProduto) enabled = !!product;
   else if (s.step === 2) { primaryLabel = 'Revisar pedido'; enabled = pagamentoValid; primaryAction = () => { if (exceeded) patch({ showDivergencia: true }); else next(); }; }
@@ -6625,7 +7426,7 @@ function App({ motivoAoAbrir }) {
       primaryLabel = sending ? 'Enviando…' : 'Finalizar cadastro'; primaryIcon = 'check'; primaryAction = finalize; enabled = pagamentoValid && departamentoOk && !sending;
     }
   }
-  const primaryBusy = (isApn || isDh || isDhAval || isCasais)
+  const primaryBusy = (isApn || isDh || isDhAval || isCasais || isEliteens)
     ? (s.step === ultimoStep && sending)
     : (s.step === 3 && (sending || s.pixState === 'generating' || s.pixState === 'awaiting'));
 
@@ -6681,6 +7482,15 @@ function App({ motivoAoAbrir }) {
                   {s.step === 3 && renderCasaisPagamento()}
                   {s.step === 4 && renderCasaisResumo()}
                 </>
+              ) : isEliteens ? (
+                <>
+                  {s.step === 0 && renderProduto()}
+                  {s.step === 1 && renderEliteensContratante()}
+                  {s.step === 2 && renderEliteensParticipante()}
+                  {s.step === 3 && renderEliteensTurma()}
+                  {s.step === 4 && renderEliteensPagamento()}
+                  {s.step === 5 && renderEliteensResumo()}
+                </>
               ) : (
                 <>
                   {s.step === etapaEmpresa && renderEmpresa()}
@@ -6731,6 +7541,14 @@ function App({ motivoAoAbrir }) {
                     Participantes: {s.casEnviado.participantes.join(' e ')} · {fmt(s.casEnviado.valor)} ({s.casEnviado.tabela === 'elite' ? 'valor do Elite Empresarial' : 'preço cheio'}) em {s.casEnviado.forma.toLowerCase()}{s.casEnviado.parcelas > 1 ? ` em ${s.casEnviado.parcelas}×` : ''}.
                   </>
                 )
+              ) : isEliteens ? (
+                // O que foi ENVIADO, e não o estado atual da tela.
+                s.eltEnviado && (
+                  <>
+                    {product ? product.name : ''} contratado por <strong style={{ color: 'var(--text)' }}>{s.eltEnviado.contratante}</strong>.<br />
+                    Participante: {s.eltEnviado.participante} · turma {s.eltEnviado.turma} · {fmt(s.eltEnviado.total)} em {s.eltEnviado.forma.toLowerCase()}{s.eltEnviado.parcelas > 1 ? ` em ${s.eltEnviado.parcelas}× de ${fmt(s.eltEnviado.valorParcela)}` : ''}.
+                  </>
+                )
               ) : isDh ? (
                 <>
                   {product ? product.name : ''} contratado por <strong style={{ color: 'var(--text)' }}>{s.razaoSocial}</strong>.<br />
@@ -6744,8 +7562,8 @@ function App({ motivoAoAbrir }) {
               )}
             </p>
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, padding: '12px 20px', borderRadius: 12, background: 'var(--surface-elevated)', border: '1px solid var(--border-light)', marginBottom: 32 }}>
-              {/* No Casais o protocolo é o número do contrato (o mesmo do Resumo). */}
-              <span style={{ font: '400 12px var(--font-primary)', letterSpacing: '.06em', textTransform: 'uppercase', color: 'var(--text-muted)' }}>{isCasais ? 'Número do contrato' : 'Protocolo'}</span>
+              {/* No Casais e no Eliteens o protocolo é o número do contrato (o mesmo do Resumo). */}
+              <span style={{ font: '400 12px var(--font-primary)', letterSpacing: '.06em', textTransform: 'uppercase', color: 'var(--text-muted)' }}>{isCasais || isEliteens ? 'Número do contrato' : 'Protocolo'}</span>
               <span data-protocolo style={{ font: "700 15px 'Roboto'", color: 'var(--primary)', letterSpacing: '.04em' }}>{s.protocol}</span>
             </div>
             <div style={{ display: 'flex', gap: 12, justifyContent: 'center' }}>

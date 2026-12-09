@@ -184,6 +184,18 @@ jobs:
           TZ=America/Sao_Paulo node --test tests/front/casais.test.mjs
           TZ=UTC node --test tests/front/casais.test.mjs
 
+      - name: Eliteens (payload do n8n, pagamento, o que falta)
+        # TSK-1840: roda o trecho de JS puro do index.html. O payload sai chave a
+        # chave como o contrato do time do n8n (rg e endereço do participante
+        # null quando não há, CPF/telefone/CEP só com dígitos); as quatro formas
+        # de pagamento dão a modalidade e as parcelas certas, e a parcela é o
+        # total dividido no centavo; cada etapa diz o que falta; o número do
+        # contrato é o protocolo ELT-AAMMDDPRRRRR; e o webhook segue vazio.
+        # Dois fusos, porque o protocolo e as datas saem do Date.
+        run: |
+          TZ=America/Sao_Paulo node --test tests/front/eliteens.test.mjs
+          TZ=UTC node --test tests/front/eliteens.test.mjs
+
       - name: Participante de evento (código do crachá, "É você?", sem sobrescrever)
         # TSK-1763: roda o trecho de JS puro do index.html. A busca e a
         # confirmação só falam com /api/eventos/… (a chave e a plataforma nunca
