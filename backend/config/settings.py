@@ -66,6 +66,7 @@ INSTALLED_APPS = [
     "apps.categorias_financeiras",
     "apps.dh_avaliacao",
     "apps.casais",
+    "apps.eliteens",
     "apps.eventos",
     "apps.integracao",
 ]
