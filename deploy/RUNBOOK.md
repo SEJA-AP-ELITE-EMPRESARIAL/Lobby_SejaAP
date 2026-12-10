@@ -539,10 +539,11 @@ variáveis novas** no `lobby.env`:
    `pré-cadastro do Eliteens … gravado e pendente de envio` no log, e vai quando
    as variáveis entrarem (o reenvio, abaixo).
 
-**O reenvio (cron).** O que o Eliteens não recebeu na hora (5xx, lento, fora)
-fica `pendente_envio`; o comando manda de novo, até o teto de 48 tentativas,
-depois vira `erro`. A linha do cron, **instalada noutro card** (de operação),
-em `/etc/cron.d/lobby-reenvio-eliteens`:
+**O reenvio (cron).** O que o Eliteens não recebeu na hora (5xx, 408, 429,
+lento, fora, ou um 200 sem o `id` do contrato) fica `pendente_envio`; o comando
+manda de novo, até o teto de 48 tentativas, depois vira `erro`. A linha do
+cron, **instalada noutro card** (de operação), em
+`/etc/cron.d/lobby-reenvio-eliteens`:
 
 ```cron
 */30 * * * * root cd /opt/conecta/app/Lobby_SejaAP && flock -n /run/lobby-reenvio-eliteens.lock docker compose exec -T backend python manage.py reenviar_pre_cadastros_eliteens >> /var/log/lobby-reenvio-eliteens.log 2>&1
@@ -551,6 +552,12 @@ em `/etc/cron.d/lobby-reenvio-eliteens`:
 O `flock` impede duas passadas juntas; o `-T` é porque o cron não tem
 terminal. A saída leva o protocolo, a situação e o motivo, nunca dado do aluno.
 Sem as variáveis, o comando avisa e sai com 0 (não mexe em nada).
+
+**Até o cron entrar, nada reenvia sozinho**, e a tela de sucesso já diz "O
+cadastro no Eliteens será reenviado." para o `pendente_envio`. O ideal é
+instalá-lo junto com este deploy; se ficar para depois, rode o comando à mão
+(sem o `--listar`) uma vez por dia, ou sempre que o `--listar` mostrar
+pendentes.
 
 **Ver os pendentes de envio:**
 
@@ -561,28 +568,49 @@ sudo docker compose exec backend python manage.py reenviar_pre_cadastros_eliteen
 ```
 
 Ou no `/django-admin/` → *Eliteens* → *pré-cadastros do Eliteens* (só
-leitura, filtro por situação; o corpo não aparece, por ser dado de menor).
+leitura, filtro por situação; o corpo não aparece, por ser dado de menor, e
+sai da linha quando o Eliteens o recebe).
 
-**Os `erro`** não são reenviados sozinhos. O motivo diz o que foi:
+**Os `erro`** não são reenviados sozinhos (a tela disse ao consultor "O
+Eliteens recusou o cadastro: avise a coordenação."). O motivo diz o que foi:
 
 - `HTTP 401 chave_invalida`: a chave dos dois lados não bate. Acerte a
   `ELITEENS_INTEGRACAO_CHAVE` (ou a `LOBBY_INTEGRACAO_CHAVE` do Eliteens),
   recrie o backend (`sudo docker compose up -d backend`) e rode uma vez
   `reenviar_pre_cadastros_eliteens --incluir-erros`;
-- `HTTP 3xx (redirecionamento…)`: a `ELITEENS_URL` está errada (http, outro
-  caminho). Mesmo caminho: corrija, recrie, `--incluir-erros`;
+- `HTTP 3xx (redirecionamento…)`: a `ELITEENS_URL` está errada (outro
+  domínio, um caminho a mais). Mesmo caminho: corrija, recrie,
+  `--incluir-erros`. (Uma URL em `http` nem chega a ser usada: a integração
+  fica DESLIGADA, com um ERROR no log, e tudo fica `pendente_envio`.);
 - `HTTP 400 dados_invalidos: <campos>`: o Eliteens recusou o dado (um e-mail,
   a idade). Reenviar não muda nada: avise a coordenação para cadastrar o aluno
   à mão no Eliteens; a linha fica como registro;
 - `desistiu depois de 48 tentativas`: o Eliteens ficou fora por mais de um dia.
-  Com ele de volta, `--incluir-erros`.
+  Com ele de volta, `--incluir-erros`. Se a última foi `HTTP 200 sem o id do
+  contrato`, quem respondeu talvez nem seja o Eliteens: confira a
+  `ELITEENS_URL` antes.
 
-**Caminho de volta:** liste antes o que está pendente (`--listar`): voltar
-apaga. Depois, a imagem anterior de front **e** backend (o passo 1 do roteiro)
-e `sudo docker compose run --rm --no-deps backend python manage.py migrate
-eliteens zero` (apaga a tabela, com os pendentes). As duas variáveis podem
-ficar no `lobby.env`: o código de antes não as lê. Com o front de antes, o
-*Finalizar* do Eliteens volta a ficar travado no Resumo.
+`--incluir-erros` dá uma tentativa a **todos** os `erro`, inclusive os 400
+(que o Eliteens recusa de novo, sem estrago: ele não duplica o
+`numero_venda`).
+
+**Outra venda com o mesmo número** (ERROR `outra venda com o mesmo número` no
+log, e a tela mostrou "não foi registrado: avise a coordenação"): duas vendas
+sortearam os mesmos cinco dígitos do protocolo no mesmo dia e na mesma forma de
+pagamento. O Lobby não grava a segunda (o Eliteens também não a aceitaria, com
+o mesmo `numero_venda`): a coordenação cadastra o segundo aluno à mão.
+
+**Caminho de volta:** liste antes o que está pendente (`--listar`) e anote os
+protocolos: a coordenação cadastra esses alunos à mão. Depois, a imagem
+anterior de front **e** backend (o passo 1 do roteiro). A tabela pode ficar: o
+código de antes não a lê, e o próximo deploy desta entrega a encontra como
+está. Para apagá-la, rode **antes** de voltar a imagem, com o backend novo
+ainda no ar: `sudo docker compose exec backend python manage.py migrate
+eliteens zero` (apaga a tabela, com os pendentes) — com a imagem anterior, o
+comando falha (`App 'eliteens' does not have migrations`), porque o app não
+existe lá. As duas variáveis podem ficar no `lobby.env`: o código de antes não
+as lê. Com o front de antes, o *Finalizar* do Eliteens volta a ficar travado
+no Resumo.
 
 ### Redis do Lobby (TSK-1068)
 
