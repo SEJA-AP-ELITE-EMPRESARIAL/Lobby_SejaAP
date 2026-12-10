@@ -684,8 +684,8 @@ Consequência: a venda de teste não cria o cliente no Conecta (quem cria é o
 n8n). E o que fica de fora, de propósito: o produto vendido por
 CPF, e a busca do CEP (a lupa ao lado do CEP chama o webhook `busca-cep` do n8n,
 que só consulta; na venda de teste, digite o endereço). O e2e
-(`tests/e2e/rodar-e2e.sh venda-de-teste.spec.mjs`) faz Elite, APN e Casais com o
-n8n bloqueado no navegador.
+(`tests/e2e/rodar-e2e.sh venda-de-teste.spec.mjs`) faz Elite, APN, Casais, DH e
+DH - Avaliação com o n8n bloqueado no navegador.
 
 ### Administração pelo Conecta (TSK-1059)
 
