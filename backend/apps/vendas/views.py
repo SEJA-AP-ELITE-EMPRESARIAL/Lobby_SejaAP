@@ -151,9 +151,10 @@ def validar_comprovante(request):
     corpo = request.data if isinstance(request.data, dict) else {}
     valores = corpo.get("valores") or {}
     if cnpj_de_teste_em(corpo):
-        # Venda de teste (TSK-1846): a tela não a envia, então quem chegou aqui
-        # foi um POST montado à mão no webhook, ou uma aba com a tela de antes.
-        # Antes de olhar o comprovante: sem ele, o motivo seria o
+        # Venda de teste (TSK-1846): a tela não a envia. Chega aqui o que leva o
+        # CNPJ dentro do `comprovante_valores` (o n8n só repassa esse bloco):
+        # um POST montado à mão com ele, ou o Casais de uma aba com a tela de
+        # antes (o `casais.documento`). Antes de olhar o comprovante: sem ele, o motivo seria o
         # `comprovante_ausente`, e o n8n deixa esse passar para conferência. O
         # `valores_invalidos` é recusa que o n8n já bloqueia (a saída
         # *Bloquear*), no formato de sempre, com o `detalhe`. Nada é gravado, e

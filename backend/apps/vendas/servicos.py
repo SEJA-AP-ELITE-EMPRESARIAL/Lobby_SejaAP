@@ -522,9 +522,9 @@ def emitir(dados: dict, *, usuario=None, ip=None, vendedor=None) -> ComprovanteV
 
     A venda com um CNPJ de teste (TSK-1846) é recusada antes de tudo, sem gravar
     nada e sem perguntar ao Conecta: a tela de hoje nem pede o comprovante dela
-    (`apps.vendas.cnpjs_de_teste`), e quem pede é uma aba com a tela de antes ou
-    um POST montado à mão. O CNPJ é procurado em todo o corpo (`cnpj`, desde esta
-    entrega, e o `casais.documento`), que não entra no hash.
+    (`apps.vendas.cnpjs_de_teste`). O CNPJ é procurado em todo o corpo (`cnpj`,
+    desde esta entrega, e o `casais.documento`), que não entra no hash; de uma
+    aba com a tela de antes, só o Casais o traz.
     """
     if cnpj_de_teste_em(dados):
         raise VendaRecusada(RECUSA_DO_COMPROVANTE)

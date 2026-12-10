@@ -538,7 +538,9 @@ voltaria a ser uma venda de verdade.
 **Aba aberta antes do deploy:** ela não conhece a lista. Os falsos já são
 "CNPJ inválido" nela; o real passaria como venda de verdade, salvo no Casais
 (o comprovante dele leva o documento, e o servidor recusa com 422). Antes de
-testar com o real, recarregue.
+testar com o real, recarregue. E com o backend fora do ar a tela fica sem a
+lista: **sem o aviso amarelo "Venda de TESTE" na tela, não finalize** uma venda
+com o real.
 
 **Caminho de volta:** a imagem anterior do front e do backend (as duas: só o
 front de volta fica sem a recusa na tela; só o backend de volta deixa a tela

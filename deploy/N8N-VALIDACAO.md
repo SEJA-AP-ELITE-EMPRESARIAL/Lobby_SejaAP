@@ -409,9 +409,10 @@ do Conecta, TSK-1844; mora em `backend/apps/vendas/cnpjs_de_teste.py`) **não
 sai do navegador**: nenhum dos seis webhooks de envio é chamado, nem o Pix. A
 tela mostra o payload que teria saído, e acabou ali.
 
-Se uma chegar mesmo assim (uma aba com a tela de antes do deploy, ou um POST à
-mão), a validação a recusa como a qualquer venda que não tem a forma de uma
-venda, **antes de olhar o comprovante** (sem ele, seria o
+Se uma chegar mesmo assim **com o CNPJ no `comprovante_valores`** (um POST
+montado à mão com ele, ou o Casais de uma aba com a tela de antes do deploy,
+pelo `casais.documento`), a validação a recusa como a qualquer venda que não
+tem a forma de uma venda, **antes de olhar o comprovante** (sem ele, seria o
 `comprovante_ausente`, que a saída 1 deixa passar):
 
 ```json
@@ -423,6 +424,13 @@ O Switch já manda o `valores_invalidos` para a saída 2, *Bloquear*. O Lobby
 procura o CNPJ em **todo** o corpo (`comprovante_valores.cnpj`, que a tela manda
 desde esta entrega sem assinar, e o `casais.documento`, que já ia), com ou sem
 máscara. O comprovante, se veio, não é gasto, e nada é gravado.
+
+**O que esta recusa não cobre**, porque o n8n só repassa o `comprovante_valores`
+e não o compara com o topo do payload: o CNPJ de teste só no topo (um POST à
+mão sem ele no bloco, ou Elite, APN, DH, DH - Avaliação e Eliteens de uma aba
+com a tela de antes). Uma regra no n8n que recusasse o CNPJ do topo fecharia
+isso, mas ficou fora desta entrega (que não muda o n8n); ver o README, *Venda
+com CNPJ de teste*.
 
 Para conferir (o mesmo token do passo 2; o CNPJ é um dos falsos da lista):
 

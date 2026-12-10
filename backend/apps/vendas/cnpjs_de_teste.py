@@ -1,5 +1,5 @@
 """
-Os CNPJs de TESTE (TSK-1846, decisão do dono em 10/12/2026).
+Os CNPJs de TESTE (TSK-1846, pedido do dono).
 
 Para vender pelo Lobby e testar os fluxos sem gerar contrato, sem cadastrar no
 Omie, sem entrar nas métricas e sem mexer nas automações do n8n. Quem gera o
@@ -11,9 +11,16 @@ navegador do Lobby: a barreira que não toca no n8n é o Lobby não postar.
   foi enviado" e o payload que teria saído. Nada é gravado (o comprovante é o
   que as métricas contam como venda) e nenhum teto de venda é gasto.
 - O SERVIDOR recusa o comprovante (`servicos.emitir`, 422) e a validação do
-  n8n (`views.validar_comprovante`, `valido: false`) de quem chega com um
-  deles: um POST montado à mão direto no webhook, ou uma aba aberta com o
-  `index.html` de antes desta entrega.
+  n8n (`views.validar_comprovante`, `valido: false`) quando um deles vem no
+  corpo. A validação só recebe o `comprovante_valores` (o n8n não repassa o
+  resto do payload), e é nele que a tela de hoje manda o `cnpj` (não assinado).
+  O que isso pega: um POST montado à mão com o CNPJ nesse bloco, e o Casais de
+  uma aba aberta com o `index.html` de antes desta entrega (o
+  `casais.documento`). O que NÃO pega: os outros cinco fluxos de uma aba de
+  antes, e um POST no webhook com o CNPJ só no topo do payload (sem
+  comprovante, ele segue o caminho de sempre do `comprovante_ausente`). Fechar
+  isso pediria o n8n comparar o CNPJ do topo com o do bloco, e o n8n não muda
+  nesta entrega.
 
 A lista é a mesma do Conecta (TSK-1844, `CNPJS_DE_TESTE` de
 `apps/governanca/models/cliente.py` no ConectaAP), só com dígitos, e mora AQUI e

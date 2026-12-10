@@ -659,8 +659,8 @@ dono do sistema. Mora num lugar só, `backend/apps/vendas/cnpjs_de_teste.py`
 | Durante a venda | Um aviso amarelo, "Venda de TESTE", no alto de todos os passos, enquanto o CNPJ digitado for da lista (na PJ; na PF, que não manda o CNPJ, não aparece). |
 | Finalizar (`enviaVenda`, o fim comum dos seis envios) | **Nada sai**: nem o POST ao webhook, nem o pedido do comprovante (nada é gravado, e as métricas, que contam os comprovantes, não veem a venda). A tela mostra **"Venda de TESTE: nada foi enviado"** e o payload que teria saído, com o `comprovante: null` e o `comprovante_erro: "venda_de_teste"`. Vale para Elite, APN, DH, DH - Avaliação, Casais e Eliteens (este, só quando tiver webhook). |
 | Pix da entrada (desligado hoje) | Não é gerado. |
-| Comprovante (`POST /api/venda/comprovante`) | **422**, sem gravar nada e sem perguntar ao Conecta: quem pede é uma aba com a tela de antes, ou um POST à mão. |
-| Validação do n8n (`/api/venda/validar`) | `{"valido": false, "motivo": "valores_invalidos", "detalhe": "CNPJ de teste: …"}`, antes de olhar o comprovante (sem ele, seria o `comprovante_ausente`, que o n8n manda conferir e deixa passar). O n8n já bloqueia esse motivo: nada muda lá. |
+| Comprovante (`POST /api/venda/comprovante`) | **422**, sem gravar nada e sem perguntar ao Conecta, quando o CNPJ vem no corpo (a tela de hoje nem pede; de uma aba com a tela de antes, só o Casais o traz, no `documento`). |
+| Validação do n8n (`/api/venda/validar`) | Quando o CNPJ vem no `comprovante_valores` (o único bloco que o n8n repassa): `{"valido": false, "motivo": "valores_invalidos", "detalhe": "CNPJ de teste: …"}`, antes de olhar o comprovante (sem ele, seria o `comprovante_ausente`, que o n8n manda conferir e deixa passar). O n8n já bloqueia esse motivo: nada muda lá. |
 | "Cliente ativo?" do Casais (`/api/casais/elite`) | **Igual**: a pergunta sai, e o Conecta responde pelo status do cadastro de teste. Gasta o teto de perguntas da pessoa (`LOBBY_CASAIS_CONSULTAS_POR_HORA`), como qualquer CNPJ. |
 
 Para o servidor ver o CNPJ na validação do n8n, que só recebe o
@@ -668,6 +668,17 @@ Para o servidor ver o CNPJ na validação do n8n, que só recebe o
 contratante (só dígitos; `null` na PF), nos seis fluxos. Ele **não é assinado**:
 o servidor o ignora no hash (um comprovante de antes do deploy vale depois dele)
 e procura um CNPJ da lista em todo o corpo, inclusive no `casais.documento`.
+
+**Onde a barreira é só a tela.** O servidor só vê o CNPJ que vem no
+`comprovante_valores`. Não pega: (1) uma aba aberta **antes do deploy**, em
+Elite, APN, DH, DH - Avaliação e Eliteens (o bloco dela não tem o `cnpj`; os
+falsos já são "CNPJ inválido" nela, mas o real sairia como venda de verdade); (2)
+um POST montado à mão no webhook com o CNPJ só no topo do payload; (3) a tela
+nova **sem a lista** (o backend fora do ar ao abrir e ao finalizar): os falsos
+viram "CNPJ inválido", e o real sai sem comprovante, pelo *Conferir* do n8n.
+Fechar (1) e (2) pediria o n8n comparar o CNPJ do topo com o do bloco. Na
+prática: **teste com o real só numa aba recarregada depois do deploy e com o
+aviso amarelo "Venda de TESTE" na tela**; sem o aviso, não finalize.
 
 Consequência: a venda de teste não cria o cliente no Conecta (quem cria é o
 n8n). E o que fica de fora, de propósito: o produto vendido por
