@@ -47,6 +47,7 @@ const EXPOSTOS = [
   'confereSessaoAoAbrir', 'confereSessao', 'enviaVenda', 'pedeComprovante', 'postCadastro',
   'ComprovanteRecusado', 'autorizaNegociacao', 'marcaDoMomento', 'aindaVale', 'criaEnviaEsta',
   'enviaPreCadastroEliteens', 'ELITEENS_PRE_CADASTRO_ROTA', 'ELITEENS_PRE_CADASTRO_ESPERAS_MS',
+  'vendaBloqueadaNoN8n',
 ];
 
 // ----- o mundo de mentira -----------------------------------------------------
@@ -569,12 +570,15 @@ test('o pré-cadastro do Eliteens vai só ao backend do Lobby, com a sessão e o
   assert.deepEqual(espera.feitas, []);
 });
 
-test('o pré-cadastro gravado e não enviado é "pendente"; o não gravado, "nao_gravado"', async () => {
+test('o pré-cadastro pendente é "pendente"; o recusado pelo Eliteens, "recusado"; o não gravado, "nao_gravado"', async () => {
   for (const [status, corpo, esperado] of [
     [201, { situacao: 'pendente_envio' }, 'pendente'],
-    [201, { situacao: 'erro' }, 'pendente'],
     [200, { situacao: 'pendente_envio' }, 'pendente'],
+    // O `erro` ninguém reenvia sozinho: a tela não pode dizer "será reenviado".
+    [201, { situacao: 'erro' }, 'recusado'],
+    [200, { situacao: 'erro' }, 'recusado'],
     [200, { situacao: 'enviado' }, 'enviado'],
+    [201, { situacao: 'outra' }, 'nao_gravado'],
     [201, {}, 'nao_gravado'],
     [201, undefined, 'nao_gravado'],
   ]) {
@@ -584,8 +588,8 @@ test('o pré-cadastro gravado e não enviado é "pendente"; o não gravado, "nao
   }
 });
 
-test('o 401, o 403 e o 400 do pré-cadastro não repetem e não derrubam a sessão', async () => {
-  for (const status of [401, 403, 400, 429]) {
+test('o 401, o 403, o 409 e o 400 do pré-cadastro não repetem e não derrubam a sessão', async () => {
+  for (const status of [401, 403, 409, 400, 429]) {
     const l = lobby(() => resposta(status, { erro: 'x' }));
     l.iniciaSessao(LOGIN_OK);
     const espera = esperas();
@@ -689,4 +693,13 @@ test('sem sessão, o App não mostra catálogo nem formulário', () => {
   const login = render.indexOf('if (!sessao) return <TelaDeLogin');
   assert.ok(login > 0, 'o login tem de ser o primeiro retorno do render');
   assert.ok(login < render.indexOf('renderLobby()') && login < render.indexOf('<div className="app-shell">'));
+});
+
+test('a venda que o n8n bloqueou (received: false) não manda o pré-cadastro', () => {
+  const l = lobby(() => resposta(200, {}));
+  assert.equal(l.vendaBloqueadaNoN8n({ received: false, motivo: 'valores_adulterados' }), true);
+  assert.equal(l.vendaBloqueadaNoN8n([{ received: false, motivo: 'assinatura_invalida' }]), true);
+  for (const resposta of [{ received: true }, {}, [], null, undefined, 'ok', { received: 'false' }]) {
+    assert.equal(l.vendaBloqueadaNoN8n(resposta), false, JSON.stringify(resposta));
+  }
 });

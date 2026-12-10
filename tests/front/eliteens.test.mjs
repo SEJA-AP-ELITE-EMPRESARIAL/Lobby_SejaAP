@@ -582,6 +582,11 @@ test('o pré-cadastro vai ao backend só depois do sucesso da venda, sem segurar
   assert.match(finalizar, /if \(desta === atendimento\.current\) patch\(\{ eltPreCadastro: situacao \}\)/);
   // O mesmo estado e o mesmo instante do payload do n8n.
   assert.match(finalizar, /const preCadastro = preCadastroDoEliteens\(s, protocolo, agora\);/);
+  // A venda que o n8n bloqueou (`received: false`) não vira aluno no Eliteens.
+  const bloqueio = finalizar.indexOf('const bloqueada = vendaBloqueadaNoN8n(enviada.resposta);');
+  assert.ok(bloqueio > naoSaiu && bloqueio < preCadastro, 'confere o bloqueio antes de mandar');
+  assert.match(finalizar, /if \(!bloqueada\) \{\n\s+enviaPreCadastroEliteens\(/);
+  assert.match(finalizar, /eltPreCadastro: bloqueada \? null : 'enviando',/);
   // Só uma chamada no index.html: a do Finalizar do Eliteens.
   assert.equal(html.match(/enviaPreCadastroEliteens\(/g).length, 2, 'a definição e a chamada no Finalizar');
   // A venda nunca é reenviada por causa dele: o catch do Finalizar é o de antes.
@@ -591,8 +596,9 @@ test('o pré-cadastro vai ao backend só depois do sucesso da venda, sem segurar
 test('a tela de sucesso diz "Venda enviada!" e só mostra a linha do pré-cadastro quando ele não chegou', () => {
   assert.match(html, /isEliteens \? 'Venda enviada!' : 'Cadastro enviado!'/);
   assert.ok(html.includes("'O cadastro no Eliteens será reenviado.'"));
+  assert.ok(html.includes("'O Eliteens recusou o cadastro: avise a coordenação.'"));
   assert.ok(html.includes("'O cadastro no Eliteens não foi registrado: avise a coordenação.'"));
-  assert.match(html, /isEliteens && \(s\.eltPreCadastro === 'pendente' \|\| s\.eltPreCadastro === 'nao_gravado'\)/);
+  assert.ok(html.includes("isEliteens && ['pendente', 'recusado', 'nao_gravado'].includes(s.eltPreCadastro)"));
   // A venda em branco começa sem pré-cadastro (o `restart` também a usa).
   assert.equal(lobby.vendaEliteensEmBranco().eltPreCadastro, null);
 });

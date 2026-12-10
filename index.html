@@ -687,11 +687,14 @@ function criaEnviaEsta(atendimento, vendaNoAr) {
 //
 // Devolve, sem nunca lançar:
 // - 'enviado': o Eliteens recebeu;
-// - 'pendente': o Lobby gravou, e o Eliteens não recebeu (fora do ar, ou
-//   recusou): o reenvio do backend cuida (o cron do RUNBOOK);
+// - 'pendente': o Lobby gravou, e o Eliteens ainda não recebeu (fora do ar,
+//   lento): o reenvio do backend cuida (o cron do RUNBOOK);
+// - 'recusado': o Lobby gravou, e o Eliteens recusou (o dado, a chave): ninguém
+//   reenvia sozinho, e a tela pede para avisar a coordenação;
 // - 'nao_gravado': o Lobby não gravou — sem comprovante (o backend fora na
-//   hora da venda), o Lobby sem responder, a sessão que caiu ou trocou. Aí
-//   ninguém reenvia, e a tela pede para avisar a coordenação.
+//   hora da venda), o Lobby sem responder, recusando (outra venda com o mesmo
+//   número), a sessão que caiu ou trocou. Aí ninguém reenvia, e a tela também
+//   pede para avisar a coordenação.
 //
 // Sem `apiFetch`, de propósito, como o sinal de presença: o 401 daqui não
 // derruba a sessão nem tira o consultor da tela de sucesso. `geracao` é a da
@@ -729,7 +732,8 @@ async function enviaPreCadastroEliteens(preCadastro, comprovante, geracao = sess
       if (r && r.ok) {
         const d = await r.json().catch(() => null);
         if (d && d.situacao === 'enviado') return 'enviado';
-        return d && d.situacao ? 'pendente' : 'nao_gravado';
+        if (d && d.situacao === 'pendente_envio') return 'pendente';
+        return d && d.situacao === 'erro' ? 'recusado' : 'nao_gravado';
       }
       if (r && r.status < 500) return 'nao_gravado';
     }
@@ -737,6 +741,12 @@ async function enviaPreCadastroEliteens(preCadastro, comprovante, geracao = sess
   } catch {
     return 'nao_gravado';
   }
+}
+// O ramo "Bloquear" do n8n (deploy/N8N-VALIDACAO.md) responde 200 com
+// `{ received: false, motivo }`; a resposta pode vir num array.
+function vendaBloqueadaNoN8n(resposta) {
+  const item = Array.isArray(resposta) ? resposta[0] : resposta;
+  return !!item && typeof item === 'object' && item.received === false;
 }
 /* ===== fim da sessão do Lobby ===== */
 
@@ -4911,13 +4921,18 @@ function App({ motivoAoAbrir }) {
       const enviada = await enviaEsta({ url: ELITEENS_SEND_WEBHOOK_URL, payload, valores, geracao }, protocolo);
       if (!enviada) return;
       const desta = atendimento.current;
+      // A venda que o n8n BLOQUEOU (o comprovante não confere) responde 200 com
+      // `received: false`: não vira aluno no Eliteens.
+      const bloqueada = vendaBloqueadaNoN8n(enviada.resposta);
       // O comprovante é o que foi ao n8n com a venda (`enviaVenda` o pôs no payload).
-      enviaPreCadastroEliteens(preCadastro, payload.comprovante, geracao).then((situacao) => {
-        if (desta === atendimento.current) patch({ eltPreCadastro: situacao });
-      });
+      if (!bloqueada) {
+        enviaPreCadastroEliteens(preCadastro, payload.comprovante, geracao).then((situacao) => {
+          if (desta === atendimento.current) patch({ eltPreCadastro: situacao });
+        });
+      }
       patch({
         screen: 'success', response: enviada.resposta || {}, protocol: protocolo, sendState: 'idle', autorizacao: null,
-        eltPreCadastro: 'enviando',
+        eltPreCadastro: bloqueada ? null : 'enviando',
         // Retrato do que saiu, para a tela de sucesso.
         eltEnviado: {
           contratante: payload.contratante.nome,
@@ -7951,11 +7966,11 @@ function App({ motivoAoAbrir }) {
             </div>
             {/* O pré-cadastro do aluno no Eliteens (TSK-1850): só uma linha
                 discreta quando ele não chegou lá. A venda já foi. */}
-            {isEliteens && (s.eltPreCadastro === 'pendente' || s.eltPreCadastro === 'nao_gravado') && (
+            {isEliteens && ['pendente', 'recusado', 'nao_gravado'].includes(s.eltPreCadastro) && (
               <p data-pre-cadastro={s.eltPreCadastro} style={{ textAlign: 'center', font: '400 13px/1.5 var(--font-secondary)', color: 'var(--text-muted)', margin: '-16px auto 28px', maxWidth: 420 }}>
                 <span className="ms-icon" aria-hidden="true" style={{ fontSize: 16, verticalAlign: '-3px', marginRight: 6 }}>schedule</span>
-                {s.eltPreCadastro === 'pendente'
-                  ? 'O cadastro no Eliteens será reenviado.'
+                {s.eltPreCadastro === 'pendente' ? 'O cadastro no Eliteens será reenviado.'
+                  : s.eltPreCadastro === 'recusado' ? 'O Eliteens recusou o cadastro: avise a coordenação.'
                   : 'O cadastro no Eliteens não foi registrado: avise a coordenação.'}
               </p>
             )}

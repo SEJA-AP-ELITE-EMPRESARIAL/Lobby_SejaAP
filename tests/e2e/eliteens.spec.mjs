@@ -76,6 +76,7 @@ const CHAVE_DO_ELITEENS = 'chave-do-eliteens-do-e2e-0123456789abcdef';
 const ROTA_DO_PRE_CADASTRO = '/api/venda/eliteens/pre-cadastro';
 const LINHA_REENVIO = 'O cadastro no Eliteens será reenviado.';
 const LINHA_NAO_GRAVADO = 'O cadastro no Eliteens não foi registrado: avise a coordenação.';
+const LINHA_RECUSADO = 'O Eliteens recusou o cadastro: avise a coordenação.';
 
 const CONTRATANTE = {
   nome: 'Renata Fagundes Albuquerque', cpf: '706.931.988-69', rg: '4.123.456',
@@ -116,7 +117,7 @@ mkdirSync(PRINTS, { recursive: true });
  * e o webhook do Eliteens guarda o POST e responde como o n8n. Qualquer outro
  * endereço do n8n é abortado — nada vai ao de verdade.
  */
-async function n8nFalso(page) {
+async function n8nFalso(page, respostaDaVenda = { received: true }) {
   const vendas = [];
   const outros = [];
   const cors = {
@@ -141,7 +142,7 @@ async function n8nFalso(page) {
     }
     if (caminho === new URL(WEBHOOK_DA_VENDA).pathname) {
       vendas.push(pedido.postDataJSON());
-      return json(route, { received: true });
+      return json(route, respostaDaVenda);
     }
     outros.push(`${pedido.method()} ${pedido.url()}`);
     return route.abort();
@@ -155,6 +156,10 @@ async function preCadastrosRecebidos(request) {
 }
 async function eliteensFora(request) {
   await request.post(`${ELITEENS}/_cair`);
+}
+
+async function eliteensRecusando(request) {
+  await request.post(`${ELITEENS}/_recusar`);
 }
 
 // As respostas do backend ao pré-cadastro, para esperar a tela decidir a linha.
@@ -623,6 +628,59 @@ test('o pré-cadastro falhando (o Eliteens fora): a venda fica enviada, a linha 
   expect(recebidos[0].corpo).toEqual(preCadastroPf(contrato));
   semCpfNemEndereco(recebidos[0].corpo);
   expect(await perguntasAoConecta(request)).toEqual([]);
+});
+
+test('o Eliteens recusando o dado (400): a venda fica enviada e a tela pede para avisar a coordenação, sem prometer reenvio', async ({ page, request }) => {
+  const n8n = await n8nFalso(page);
+  const preCadastro = respostasDoPreCadastro(page);
+  await eliteensRecusando(request);
+  await noDiaDaVenda(page);
+  await entrar(page);
+  await abrirEliteens(page);
+  await contratante(page);
+  await continuar(page);
+  await participante(page);
+  await continuar(page);
+  await turma(page);
+  await continuar(page);
+  await boletoEm12(page);
+  await continuar(page);
+  await etapa(page, 'Confirme o pedido');
+
+  await finalizar(page).click();
+  await expect(page.getByRole('heading', { name: 'Venda enviada!' })).toBeVisible();
+  await expect(page.locator('[data-pre-cadastro="recusado"]')).toContainText(LINHA_RECUSADO);
+  await expect(page.getByText(LINHA_REENVIO)).toHaveCount(0);
+  expect(preCadastro).toEqual([201]);
+  await page.screenshot({ path: PRINTS + '52-eliteens-sucesso-pre-cadastro-recusado.png', fullPage: true, animations: 'disabled' });
+  expect(n8n.vendas).toHaveLength(1);
+  expect(await preCadastrosRecebidos(request)).toHaveLength(1);
+});
+
+test('a venda que o n8n bloqueia (received: false) não manda o pré-cadastro', async ({ page, request }) => {
+  const n8n = await n8nFalso(page, { received: false, motivo: 'valores_adulterados' });
+  const preCadastro = respostasDoPreCadastro(page);
+  await noDiaDaVenda(page);
+  await entrar(page);
+  await abrirEliteens(page);
+  await contratante(page);
+  await continuar(page);
+  await participante(page);
+  await continuar(page);
+  await turma(page);
+  await continuar(page);
+  await boletoEm12(page);
+  await continuar(page);
+  await etapa(page, 'Confirme o pedido');
+
+  await finalizar(page).click();
+  // A tela de sucesso é a de antes (o bloqueio é com o n8n e a coordenação).
+  await expect(page.getByRole('heading', { name: 'Venda enviada!' })).toBeVisible();
+  await page.waitForTimeout(1500);
+  expect(n8n.vendas).toHaveLength(1);
+  expect(preCadastro).toEqual([]);
+  expect(await preCadastrosRecebidos(request)).toEqual([]);
+  await expect(page.locator('[data-pre-cadastro]')).toHaveCount(0);
 });
 
 test('celular (390 px): endereço próprio do participante, RG, Instagram "Sim" e cartão à vista', async ({ browser, request }) => {
