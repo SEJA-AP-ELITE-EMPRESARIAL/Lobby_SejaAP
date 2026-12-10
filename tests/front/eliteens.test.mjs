@@ -528,11 +528,17 @@ test('o que o servidor assina sai do payload: o total e a forma de pagar, sem pe
     cronograma: [],
     protocolo: 'ELT-261209312345',
     eliteens: { modalidade: 'parcelada', forma: 'boleto', qtd_parcelas: 12, valor_parcela: 547 },
+    // Não assinado: para o servidor recusar a venda de teste (TSK-1846). Na PF, null.
+    cnpj: null,
   };
   assert.deepEqual(lobby.valoresDoEliteens(payload, 'produtos', 'eliteens'), assinado);
   // A empresa contratando não muda o que é assinado (TSK-1848): o comprovante
-  // não olha o contratante, e o backend aceita a PJ sem mudança.
-  assert.deepEqual(lobby.valoresDoEliteens(lobby.payloadDoEliteens(vendaPj(), 'ELT-261209312345'), 'produtos', 'eliteens'), assinado);
+  // não olha o contratante, e o backend aceita a PJ sem mudança. Só o `cnpj`,
+  // que não é assinado, vem com os dígitos dela.
+  assert.deepEqual(
+    lobby.valoresDoEliteens(lobby.payloadDoEliteens(vendaPj(), 'ELT-261209312345'), 'produtos', 'eliteens'),
+    { ...assinado, cnpj: '22122190000152' },
+  );
 });
 
 test('o número do contrato é o protocolo ELT-AAMMDDPRRRRR, e fica o mesmo até a forma mudar', () => {

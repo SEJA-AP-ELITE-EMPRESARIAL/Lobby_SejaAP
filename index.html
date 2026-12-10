@@ -647,7 +647,30 @@ function enviadoPor(sessao) {
 // `SessaoDerrubada` e a venda NÃO vai ao n8n. `aoPartir` é chamado logo antes do
 // POST ao webhook: dali em diante a venda existe, e o App não pode deixá-la ser
 // enviada de novo por causa de uma queda (ver `vendaNoAr` no App).
+//
+// Antes de tudo, a venda de TESTE (TSK-1846): com um CNPJ da lista no payload
+// ou no bloco assinado, nada sai — nem o comprovante (o servidor não grava, e
+// as métricas não contam), nem o POST ao webhook. Devolve um `VendaDeTeste` com
+// o payload que teria saído (com o `enviado_por`, e o comprovante que não foi
+// pedido). Sem a lista (não veio na abertura), ela é buscada aqui; se nem assim
+// vier (o backend fora), a venda segue como sempre — e o comprovante também não
+// sai, e o n8n a manda para conferência.
 async function enviaVenda({ url, payload, valores, tokenDeQuemAutoriza, geracao, aoPartir }) {
+  if (!cnpjsDeTeste.mapa) await carregaCnpjsDeTeste();
+  if (geracao !== sessaoLobby.geracao) throw new SessaoTrocada();
+  const cnpjDeTeste = cnpjDeTesteNaVenda(payload, valores);
+  if (cnpjDeTeste) {
+    const sessao = sessaoLobby.atual;
+    if (!sessao) throw new SessaoTrocada();
+    return new VendaDeTeste({
+      cnpj: cnpjDeTeste,
+      destino: url,
+      payload: {
+        ...payload, comprovante: null, comprovante_valores: valores, comprovante_erro: 'venda_de_teste',
+        enviado_por: enviadoPor(sessao),
+      },
+    });
+  }
   const atestado = await pedeComprovante(valores, tokenDeQuemAutoriza);
   if (geracao !== sessaoLobby.geracao) throw new SessaoTrocada();
   payload.comprovante = atestado.comprovante;
@@ -951,6 +974,101 @@ const maskPhone = (v) => {
 };
 const onlyDigits = (v) => String(v || '').replace(/\D/g, '');
 
+/* ===== CNPJs de teste (TSK-1846) =====
+ * Decisão do dono, 10/12/2026: vender pelo Lobby para testar os fluxos sem gerar
+ * contrato, sem cadastrar no Omie e no Conecta, sem entrar nas métricas e sem
+ * mexer no n8n. Quem faz tudo isso é o n8n, e quem posta no n8n é esta página:
+ * a venda com um CNPJ da lista corre a tela inteira, mas NÃO sai daqui.
+ *
+ * - `enviaVenda` (o fim comum dos seis envios) não pede o comprovante nem posta
+ *   no webhook: devolve um `VendaDeTeste`, e a tela mostra "Venda de TESTE: nada
+ *   foi enviado" com o payload que teria saído;
+ * - os três falsos passam no `isCNPJ` SÓ por estarem na lista, e a consulta do
+ *   CNPJ (`fetchCnpj`) preenche "Empresa Teste 1/2/3" sem chamar o webhook
+ *   `brasilapi-cnpj`. O real (nome `null`) segue a consulta normal;
+ * - o Pix da entrada (desligado hoje, `PIX_COBRANCA_ATIVA`) também não é gerado.
+ *
+ * A lista NÃO mora aqui: vem do backend (`GET /api/venda/cnpjs-de-teste`), que
+ * confere a mesma (`apps/vendas/cnpjs_de_teste.py`) no comprovante e na
+ * validação do n8n. É buscada ao abrir o lobby, com o catálogo, e de novo no
+ * envio se ainda não tiver vindo. Sem ela (o backend fora desde a abertura), os
+ * falsos são CNPJ inválido, como sempre foram.
+ *
+ * Bloco autossuficiente (sem `onlyDigits`): os testes de `tests/front/` o leem
+ * sozinho. */
+const CNPJS_DE_TESTE_ROTA = '/api/venda/cnpjs-de-teste';
+// `mapa`: Map(14 dígitos → nome, ou null no real). null = a lista ainda não veio.
+const cnpjsDeTeste = { mapa: null };
+// Só a máscara sai (ponto, hífen, barra, espaço), como no servidor: o que sobra
+// tem de ser um item da lista inteiro (com uma letra no meio, não casa).
+const digitosDoCnpjDeTeste = (v) => String(v == null ? '' : v).replace(/[.\-\/\s]/g, '').toUpperCase();
+function ehCnpjDeTeste(v) {
+  return !!cnpjsDeTeste.mapa && (typeof v === 'string' || typeof v === 'number') && cnpjsDeTeste.mapa.has(digitosDoCnpjDeTeste(v));
+}
+// O nome que a consulta preenche, só nos falsos ("Empresa Teste 1"); null no
+// real e fora da lista.
+function nomeDoCnpjDeTeste(v) {
+  return ehCnpjDeTeste(v) ? (cnpjsDeTeste.mapa.get(digitosDoCnpjDeTeste(v)) || null) : null;
+}
+// A resposta da rota, `{ cnpjs: { "<14 dígitos>": "<nome>" | null } }`.
+function guardaCnpjsDeTeste(d) {
+  if (!d || !d.cnpjs || typeof d.cnpjs !== 'object' || Array.isArray(d.cnpjs)) return false;
+  const mapa = new Map();
+  Object.entries(d.cnpjs).forEach(([cnpj, nome]) => {
+    const digitos = digitosDoCnpjDeTeste(cnpj);
+    if (/^[0-9A-Z]{14}$/.test(digitos)) mapa.set(digitos, typeof nome === 'string' && nome.trim() ? nome.trim() : null);
+  });
+  cnpjsDeTeste.mapa = mapa;
+  return true;
+}
+// Busca a lista. Só o fim da sessão lança (quem cuida é o login); rede, 5xx e
+// resposta fora do contrato deixam como estava, e devolvem false.
+async function carregaCnpjsDeTeste() {
+  try {
+    const r = await apiFetch(CNPJS_DE_TESTE_ROTA, { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    if (!guardaCnpjsDeTeste(await r.json())) throw new Error('resposta sem cnpjs');
+    return true;
+  } catch (e) {
+    if (fimDeSessao(e)) throw e;
+    console.warn('[lobby] lista de CNPJs de teste indisponível.', e);
+    return false;
+  }
+}
+// O primeiro CNPJ de teste em qualquer valor (texto ou número) dos objetos
+// dados, a qualquer altura, ou null. É o payload que iria ao n8n e o bloco do
+// comprovante: o CNPJ está no topo (`empresa.cnpj`, `contratante.documento`,
+// `contratante.cnpj`…) e, desde esta entrega, no `cnpj` do bloco assinado.
+function cnpjDeTesteNaVenda(...objetos) {
+  const pendentes = [...objetos];
+  while (pendentes.length) {
+    const v = pendentes.pop();
+    if (Array.isArray(v)) pendentes.push(...v);
+    else if (v && typeof v === 'object') pendentes.push(...Object.values(v));
+    else if ((typeof v === 'string' || (typeof v === 'number' && Number.isInteger(v))) && ehCnpjDeTeste(String(v))) {
+      return digitosDoCnpjDeTeste(v);
+    }
+  }
+  return null;
+}
+// O que `enviaVenda` devolve no lugar da resposta do n8n. Uma classe, e não uma
+// chave no objeto: a resposta do n8n vem de um JSON e nunca é uma instância dela.
+class VendaDeTeste {
+  constructor({ cnpj, destino, payload }) {
+    this.cnpj = cnpj;
+    this.destino = destino || '';
+    this.payload = payload;
+  }
+}
+// O selo da consulta do CNPJ que deu certo: a Receita, ou o nome de teste (o
+// falso não passa pela Receita). `abaixo`: o fluxo mostra os campos preenchidos.
+function seloDaConsultaDoCnpj(cnpj, abaixo) {
+  const nome = nomeDoCnpjDeTeste(digitosDoCnpjDeTeste(cnpj));
+  if (nome) return `CNPJ de teste: razão social "${nome}", sem consultar a Receita.`;
+  return abaixo ? 'Dados encontrados na Receita Federal e preenchidos abaixo.' : 'Dados encontrados na Receita Federal.';
+}
+/* ===== fim dos CNPJs de teste ===== */
+
 // ===== Validadores =====
 function isCPF(v) {
   const d = onlyDigits(v);
@@ -963,6 +1081,9 @@ function isCPF(v) {
 }
 function isCNPJ(v) {
   const d = onlyDigits(v);
+  // Os CNPJs de teste (TSK-1846) passam só por estarem na lista: três são
+  // falsos de propósito. Nenhum outro ganha exceção.
+  if (d.length === 14 && ehCnpjDeTeste(d)) return true;
   if (d.length !== 14 || /^(\d)\1{13}$/.test(d)) return false;
   const n = d.split('').map(Number);
   const w1 = [5,4,3,2,9,8,7,6,5,4,3,2]; let s = 0;
@@ -1235,6 +1356,12 @@ function normalizeCnpjResponse(raw) {
 async function fetchCnpj(cnpjMasked) {
   const cnpj = onlyDigits(cnpjMasked);
   if (cnpj.length !== 14) throw new Error('CNPJ inválido');
+  // CNPJ de teste falso (TSK-1846): o nome dele, sem o webhook; o resto vazio,
+  // para preencher à mão, como no Conecta. O real segue a consulta de sempre.
+  const nomeDeTeste = nomeDoCnpjDeTeste(cnpj);
+  if (nomeDeTeste) {
+    return { razaoSocial: nomeDeTeste, inscricaoEstadual: '', logradouro: '', numero: '', complemento: '', bairro: '', cidade: '', estado: '', cep: '' };
+  }
   let res;
   try {
     res = await fetch(CNPJ_WEBHOOK_URL, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' }, body: JSON.stringify({ cnpj, cnpj_formatado: cnpjMasked }), mode: 'cors' });
@@ -1833,7 +1960,9 @@ function payloadDoCasais(d, protocolo) {
 // contrata (na PJ, o CNPJ que o Conecta conferiu; na PF o CPF não vai, porque
 // não decide o valor e o servidor não o guarda), a tabela e a conferência. Mesma
 // forma do DH - Avaliação: o total inteiro na entrada, sem cronograma. O
-// `elite_decidido_por` não vai: sai do que já é assinado.
+// `elite_decidido_por` não vai: sai do que já é assinado. O `cnpj` vai e NÃO é
+// assinado (o servidor o ignora no hash): é para ele recusar a venda de teste
+// no comprovante e na validação do n8n (TSK-1846).
 function valoresDoCasais(payload, categoriaId, produtoId) {
   return {
     fluxo: 'casais',
@@ -1851,6 +1980,7 @@ function valoresDoCasais(payload, categoriaId, produtoId) {
       tabela: payload.tabela,
       elite_conferido_no_conecta: payload.elite_conferido_no_conecta,
     },
+    cnpj: payload.contratante.tipo_pessoa === 'PJ' ? (onlyDigits(payload.contratante.documento) || null) : null,
   };
 }
 
@@ -2305,7 +2435,8 @@ function preCadastroDoEliteens(d, protocolo, data = new Date()) {
 
 // O que o servidor assina: o total e a forma de pagar, que é dinheiro. Mesma
 // forma do Casais: o total inteiro na entrada, sem cronograma (as parcelas vão no
-// bloco `eliteens`). Pessoas (nem o tipo do contratante), turma e datas não vão.
+// bloco `eliteens`). Pessoas (nem o tipo do contratante), turma e datas não vão
+// (o `cnpj` vai, sem ser assinado: ver abaixo).
 function valoresDoEliteens(payload, categoriaId, produtoId) {
   const p = payload.pagamento;
   return {
@@ -2324,6 +2455,9 @@ function valoresDoEliteens(payload, categoriaId, produtoId) {
       qtd_parcelas: p.qtd_parcelas,
       valor_parcela: p.valor_parcela,
     },
+    // Não assinado (o servidor o ignora no hash): para ele recusar a venda de
+    // teste no comprovante e na validação do n8n (TSK-1846). Só na PJ.
+    cnpj: payload.contratante.cnpj || null,
   };
 }
 
@@ -4520,6 +4654,8 @@ function App({ motivoAoAbrir }) {
         entrada: round2(apnValor),
         cronograma: [],
         protocolo,
+        // Não assinado: para o servidor recusar a venda de teste (TSK-1846).
+        cnpj: apnPf ? null : (onlyDigits(s.cnpj) || null),
       };
       const enviada = await enviaEsta({
         url: APN_SEND_WEBHOOK_URL, payload, valores, tokenDeQuemAutoriza: s.autorizacao?.token, geracao,
@@ -4631,6 +4767,8 @@ function App({ motivoAoAbrir }) {
         entrada: 0,
         cronograma: dhVagas.map(dhAdiantamentoDaVaga),
         protocolo,
+        // Não assinado: para o servidor recusar a venda de teste (TSK-1846).
+        cnpj: onlyDigits(s.cnpj) || null,
       };
       const enviada = await enviaEsta({
         url: DH_SEND_WEBHOOK_URL, payload, valores, tokenDeQuemAutoriza: s.autorizacao?.token, geracao,
@@ -4724,6 +4862,8 @@ function App({ motivoAoAbrir }) {
         cronograma: [],
         protocolo,
         itens: payload.itens.map((i) => ({ modalidade: i.modalidade, quantidade: i.quantidade, valor_unitario: i.valor_unitario })),
+        // Não assinado: para o servidor recusar a venda de teste (TSK-1846).
+        cnpj: avalPf ? null : (onlyDigits(s.cnpj) || null),
       };
       const enviada = await enviaEsta({ url: DH_AVALIACAO_SEND_WEBHOOK_URL, payload, valores, geracao }, protocolo);
       if (!enviada) return;
@@ -4885,6 +5025,9 @@ function App({ motivoAoAbrir }) {
         entrada: round2(Number(s.entradaValor) || 0),
         cronograma: s.parcelas.map((p) => round2(Number(p.valor) || 0)),
         protocolo,
+        // Não é assinado (o servidor o ignora no hash): vai para o servidor
+        // recusar a venda de teste no comprovante e na validação do n8n (TSK-1846).
+        cnpj: onlyDigits(s.cnpj) || null,
       };
       const enviada = await enviaEsta({
         url: SEND_WEBHOOK_URL, payload, valores, tokenDeQuemAutoriza: s.autorizacao?.token, geracao,
@@ -4977,6 +5120,11 @@ function App({ motivoAoAbrir }) {
   const generatePix = async () => {
     if (!PIX_COBRANCA_ATIVA) return;   // cobrança Pix in-app desativada (webhook em manutenção)
     if (s.pixState === 'generating') return;
+    // Venda de teste (TSK-1846): a cobrança é do n8n, e nada da venda de teste vai lá.
+    if (cnpjDeTesteNaVenda(buildPixPayload())) {
+      patch({ pixState: 'error', pixErr: 'CNPJ de teste: a cobrança Pix não é gerada.' });
+      return;
+    }
     stopPixPolling();
     pixStop.current = false;
     pixBase.current = buildPixPayload();
@@ -5058,7 +5206,9 @@ function App({ motivoAoAbrir }) {
 
   // Abre o lobby depois de entrar: confere no backend a sessão guardada e busca
   // o catálogo, uma vez por página. O 401 de qualquer dos dois derruba a sessão
-  // (o `aoDerrubar`, acima, leva ao login); rede e 5xx não barram.
+  // (o `aoDerrubar`, acima, leva ao login); rede e 5xx não barram. Junto do
+  // catálogo, a lista dos CNPJs de teste (TSK-1846): sem ela os falsos são CNPJ
+  // inválido, e o envio a busca de novo.
   useEffect(() => {
     if (!temSessao || catalogoPronto) return;
     const geracao = sessaoLobby.geracao;
@@ -5067,7 +5217,7 @@ function App({ motivoAoAbrir }) {
         const conferida = await confereSessaoAoAbrir();
         if (geracao !== sessaoLobby.geracao) return;
         if (conferida) setSessao(conferida);
-        await carregaCatalogo();
+        await Promise.all([carregaCatalogo(), carregaCnpjsDeTeste()]);
         if (geracao === sessaoLobby.geracao) setCatalogoPronto(true);
       } catch (e) {
         if (fimDeSessao(e)) return;
@@ -5118,6 +5268,13 @@ function App({ motivoAoAbrir }) {
   const destinoChips = [s.omie ? 'Omie' : null, s.conecta ? 'Conecta' : null, s.d4 ? 'D4' : null].filter(Boolean);
   const destinoText = destinoChips.length ? destinoChips.join(', ').replace(/, ([^,]*)$/, ' e $1') : 'nenhum sistema';
   const sending = s.sendState === 'sending';
+  // Venda de TESTE (TSK-1846). Na tela: o CNPJ da empresa contratante está na
+  // lista (na PF, o CNPJ que sobrou digitado não conta: não vai no payload). Quem
+  // decide de verdade é o envio (`enviaVenda`), pelo payload inteiro; o que ele
+  // devolveu fica em `s.response`.
+  const vendaPf = (isApn && apnPf) || (isDhAval && avalPf) || (isCasais && casPf) || (isEliteens && eltPf);
+  const cnpjDeTesteNaTela = !vendaPf && ehCnpjDeTeste(onlyDigits(s.cnpj));
+  const vendaDeTeste = s.response instanceof VendaDeTeste ? s.response : null;
 
   /* ======================= RENDER HELPERS ======================= */
 
@@ -5407,7 +5564,7 @@ function App({ motivoAoAbrir }) {
           </div>
           {s.cnpjStatus === 'done' && (
             <div style={{ marginTop: 14, display: 'inline-flex', alignItems: 'center', gap: 7, font: '500 12.5px var(--font-secondary)', color: '#4ADE80', background: 'rgba(40,167,69,.12)', border: '1px solid rgba(40,167,69,.3)', padding: '7px 12px', borderRadius: 8 }}>
-              <span className="ms-icon" style={{ fontSize: 16 }}>verified</span>Dados encontrados na Receita Federal e preenchidos abaixo.
+              <span className="ms-icon" style={{ fontSize: 16 }}>verified</span>{seloDaConsultaDoCnpj(s.cnpj, true)}
             </div>
           )}
           {(s.cnpjStatus === 'manual' || s.cnpjStatus === 'error') && (
@@ -5678,7 +5835,7 @@ function App({ motivoAoAbrir }) {
           </div>
           {s.cnpjStatus === 'done' && (
             <div style={{ marginTop: 14, display: 'inline-flex', alignItems: 'center', gap: 7, font: '500 12.5px var(--font-secondary)', color: '#4ADE80', background: 'rgba(40,167,69,.12)', border: '1px solid rgba(40,167,69,.3)', padding: '7px 12px', borderRadius: 8 }}>
-              <span className="ms-icon" style={{ fontSize: 16 }}>verified</span>Dados encontrados na Receita Federal.
+              <span className="ms-icon" style={{ fontSize: 16 }}>verified</span>{seloDaConsultaDoCnpj(s.cnpj, false)}
             </div>
           )}
           {(s.cnpjStatus === 'manual' || s.cnpjStatus === 'error') && (
@@ -5907,7 +6064,7 @@ function App({ motivoAoAbrir }) {
           </div>
           {s.cnpjStatus === 'done' && (
             <div style={{ marginTop: 14, display: 'inline-flex', alignItems: 'center', gap: 7, font: '500 12.5px var(--font-secondary)', color: '#4ADE80', background: 'rgba(40,167,69,.12)', border: '1px solid rgba(40,167,69,.3)', padding: '7px 12px', borderRadius: 8 }}>
-              <span className="ms-icon" style={{ fontSize: 16 }}>verified</span>Dados encontrados na Receita Federal.
+              <span className="ms-icon" style={{ fontSize: 16 }}>verified</span>{seloDaConsultaDoCnpj(s.cnpj, false)}
             </div>
           )}
           {(s.cnpjStatus === 'manual' || s.cnpjStatus === 'error') && (
@@ -6201,7 +6358,7 @@ function App({ motivoAoAbrir }) {
               </div>
               {s.cnpjStatus === 'done' && (
                 <div style={{ marginTop: 14, display: 'inline-flex', alignItems: 'center', gap: 7, font: '500 12.5px var(--font-secondary)', color: '#4ADE80', background: 'rgba(40,167,69,.12)', border: '1px solid rgba(40,167,69,.3)', padding: '7px 12px', borderRadius: 8 }}>
-                  <span className="ms-icon" style={{ fontSize: 16 }}>verified</span>Dados encontrados na Receita Federal e preenchidos abaixo.
+                  <span className="ms-icon" style={{ fontSize: 16 }}>verified</span>{seloDaConsultaDoCnpj(s.cnpj, true)}
                 </div>
               )}
               {(s.cnpjStatus === 'manual' || s.cnpjStatus === 'error') && (
@@ -6665,7 +6822,7 @@ function App({ motivoAoAbrir }) {
               </div>
               {s.cnpjStatus === 'done' && (
                 <div style={{ marginTop: 14, display: 'inline-flex', alignItems: 'center', gap: 7, font: '500 12.5px var(--font-secondary)', color: '#4ADE80', background: 'rgba(40,167,69,.12)', border: '1px solid rgba(40,167,69,.3)', padding: '7px 12px', borderRadius: 8 }}>
-                  <span className="ms-icon" style={{ fontSize: 16 }}>verified</span>Dados encontrados na Receita Federal e preenchidos abaixo.
+                  <span className="ms-icon" style={{ fontSize: 16 }}>verified</span>{seloDaConsultaDoCnpj(s.cnpj, true)}
                 </div>
               )}
               {(s.cnpjStatus === 'manual' || s.cnpjStatus === 'error') && (
@@ -7009,7 +7166,7 @@ function App({ motivoAoAbrir }) {
             </div>
             {s.cnpjStatus === 'done' && (
               <div data-cnpj-encontrado style={{ marginTop: 14, display: 'inline-flex', alignItems: 'center', gap: 7, font: '500 12.5px var(--font-secondary)', color: '#4ADE80', background: 'rgba(40,167,69,.12)', border: '1px solid rgba(40,167,69,.3)', padding: '7px 12px', borderRadius: 8 }}>
-                <span className="ms-icon" style={{ fontSize: 16 }}>verified</span>Dados encontrados na Receita Federal e preenchidos abaixo.
+                <span className="ms-icon" style={{ fontSize: 16 }}>verified</span>{seloDaConsultaDoCnpj(s.cnpj, true)}
               </div>
             )}
             {(s.cnpjStatus === 'manual' || s.cnpjStatus === 'error') && avisoAmarelo('error', s.cnpjErr, { 'data-cnpj-erro': true })}
@@ -7760,6 +7917,12 @@ function App({ motivoAoAbrir }) {
         {s.screen === 'flow' && (
           <div className="flow-grid">
             <div style={{ minWidth: 0 }}>
+              {cnpjDeTesteNaTela && (
+                <div data-aviso-venda-de-teste role="status" style={{ display: 'flex', alignItems: 'flex-start', gap: 10, marginBottom: 18, padding: '12px 14px', borderRadius: 10, font: '500 13px/1.5 var(--font-secondary)', color: 'var(--warning)', background: 'rgba(255,193,7,.1)', border: '1px solid rgba(255,193,7,.35)' }}>
+                  <span className="ms-icon" style={{ fontSize: 18, flexShrink: 0 }}>science</span>
+                  <span><strong>Venda de TESTE.</strong> Este CNPJ está na lista de CNPJs de teste: a venda corre a tela inteira, mas nada vai ao n8n (sem contrato, sem Omie, sem cadastro no Conecta). No fim, a tela mostra o que teria saído.</span>
+                </div>
+              )}
               {isApn ? (
                 <>
                   {s.step === 0 && renderApnCliente()}
@@ -7820,7 +7983,33 @@ function App({ motivoAoAbrir }) {
           </div>
         )}
 
-        {s.screen === 'success' && (
+        {s.screen === 'success' && vendaDeTeste && (
+          <div data-venda-de-teste style={{ maxWidth: 820, margin: '0 auto', padding: '56px 28px', textAlign: 'center' }}>
+            <div style={{ width: 88, height: 88, borderRadius: '50%', margin: '0 auto 28px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(255,193,7,.12)', border: '1.5px solid rgba(255,193,7,.45)', animation: 'popIn .4s both' }}>
+              <span className="ms-icon" style={{ fontSize: 46, color: 'var(--warning)' }}>science</span>
+            </div>
+            <h1 style={{ font: '700 30px var(--font-primary)', letterSpacing: '-.02em', margin: '0 0 10px', color: 'var(--text)' }}>Venda de TESTE: nada foi enviado</h1>
+            <p style={{ font: '400 15px/1.6 var(--font-secondary)', color: 'var(--text-secondary)', margin: '0 0 24px' }}>
+              O CNPJ <strong style={{ color: 'var(--text)' }}>{maskCNPJ(vendaDeTeste.cnpj)}</strong> está na lista de CNPJs de teste. O Lobby não chamou o n8n — sem contrato, sem Omie, sem cadastro no Conecta — nem pediu o comprovante ao servidor: nada foi gravado, e nada entra nas métricas.
+            </p>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, padding: '12px 20px', borderRadius: 12, background: 'var(--surface-elevated)', border: '1px solid var(--border-light)', marginBottom: 28 }}>
+              <span style={{ font: '400 12px var(--font-primary)', letterSpacing: '.06em', textTransform: 'uppercase', color: 'var(--text-muted)' }}>{isCasais || isEliteens ? 'Número do contrato' : 'Protocolo'}</span>
+              <span data-protocolo style={{ font: "700 15px 'Roboto'", color: 'var(--primary)', letterSpacing: '.04em' }}>{s.protocol}</span>
+            </div>
+            <div style={{ textAlign: 'left', marginBottom: 28 }}>
+              <div className="sec-title" style={{ marginBottom: 6 }}>O payload que teria saído</div>
+              <p style={{ font: '400 12.5px/1.5 var(--font-secondary)', color: 'var(--text-muted)', margin: '0 0 10px', overflowWrap: 'anywhere' }}>
+                Para <code>{vendaDeTeste.destino || 'o webhook do n8n (ainda não configurado)'}</code>. O comprovante vai vazio, com <code>comprovante_erro: "venda_de_teste"</code>: na venda de verdade, ele vem do servidor.
+              </p>
+              <pre data-payload-de-teste style={{ margin: 0, maxHeight: '52vh', overflow: 'auto', padding: '14px 16px', borderRadius: 10, background: 'var(--surface-elevated)', border: '1px solid var(--border-light)', font: "400 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace", color: 'var(--text-secondary)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{JSON.stringify(vendaDeTeste.payload, null, 2)}</pre>
+            </div>
+            <div style={{ display: 'flex', gap: 12, justifyContent: 'center' }}>
+              <button className="btn-prim" onClick={restart}>{isDh ? 'Novo formulário' : 'Novo cadastro'}<span className="ms-icon" style={{ fontSize: 18 }}>add</span></button>
+            </div>
+          </div>
+        )}
+
+        {s.screen === 'success' && !vendaDeTeste && (
           <div style={{ maxWidth: 600, margin: '0 auto', padding: '64px 28px', textAlign: 'center' }}>
             <div style={{ width: 88, height: 88, borderRadius: '50%', margin: '0 auto 28px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(40,167,69,.12)', border: '1.5px solid rgba(40,167,69,.4)', animation: 'popIn .4s both' }}>
               <span className="ms-icon" style={{ fontSize: 48, color: '#4ADE80' }}>check_circle</span>
