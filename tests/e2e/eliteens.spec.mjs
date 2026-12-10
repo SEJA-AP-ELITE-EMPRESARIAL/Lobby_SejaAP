@@ -1,13 +1,15 @@
 /**
- * Ponta a ponta do Eliteens (TSK-1840 e TSK-1848): o index.html de verdade no
- * Chromium, o backend local e o Conecta falso (`apoio/conecta_falso.py`), que
- * aqui só serve o login: o Eliteens não pergunta nada ao Conecta (nem com a
- * empresa contratando), e o teste confere isso. Rodar com
- * `rodar-e2e.sh eliteens.spec.mjs`, que sobe tudo.
+ * Ponta a ponta do Eliteens (TSK-1840, TSK-1848 e TSK-1850): o index.html de
+ * verdade no Chromium, o backend local, o Conecta falso (`apoio/conecta_falso.py`),
+ * que aqui só serve o login — o Eliteens não pergunta nada ao Conecta (nem com
+ * a empresa contratando), e o teste confere isso —, e o Eliteens falso
+ * (`apoio/eliteens_falso.py`), que recebe do backend o pré-cadastro do aluno.
+ * Rodar com `rodar-e2e.sh eliteens.spec.mjs`, que sobe tudo.
  *
- * Os webhooks do n8n (o CNPJ, o CEP e o da venda) são respondidos pelo próprio
- * teste, no navegador (`page.route`): nada sai para o n8n de verdade. O papel do
- * n8n na validação é o teste chamando o `/api/venda/validar` do backend local.
+ * Os webhooks do n8n (o CNPJ, o CEP e o da venda, no endereço de verdade desde a
+ * TSK-1850) são respondidos pelo próprio teste, no navegador (`page.route`):
+ * nada sai para o n8n de verdade, nem para o Eliteens de verdade. O papel do n8n
+ * na validação é o teste chamando o `/api/venda/validar` do backend local.
  *
  * O relógio do navegador fica parado em 10/12/2026 (`page.clock.setFixedTime`):
  * o código da turma é o do mês da venda (ELT-2026-12), e o número do contrato
@@ -19,12 +21,10 @@
  * 3. participante de 15 anos, sem RG, mesmo endereço, início em 01/02/2027,
  *    boleto em 12× de um total de R$ 6.564,00 com dia 10 → o Resumo mostra
  *    R$ 547,00 por parcela e Instagram "Não";
- * 5. o "Finalizar" travado, com o aviso: o ELITEENS_SEND_WEBHOOK_URL está vazio
- *    nesta entrega, e nada vai ao n8n;
- * 6. com uma URL de teste posta no index.html só dentro do navegador do teste,
- *    o POST é o JSON combinado com o n8n, chave a chave, mais o comprovante; o
- *    /api/venda/validar aceita a venda e recusa o pagamento adulterado
- *    (`valores_adulterados`) e o que não fecha (`valores_invalidos`).
+ * 5. (até a TSK-1850, o "Finalizar" travado com o webhook vazio; agora liberado);
+ * 6. o POST ao webhook do n8n é o JSON combinado, chave a chave, mais o
+ *    comprovante; o /api/venda/validar aceita a venda e recusa o pagamento
+ *    adulterado (`valores_adulterados`) e o que não fecha (`valores_invalidos`).
  *
  * TSK-1848, o "Como confirmo":
  * 1. a etapa Turma mostra ELT-2026-12 travado, sem campo para digitar o código,
@@ -38,6 +38,13 @@
  *    da PF (cnpj e responsavel null), com a turma do mês e sem origem nem
  *    modalidade (os testes de front conferem chave a chave);
  * 6. os prints da PF e da PJ, no computador e no celular.
+ * TSK-1850, o "Como confirmo" 5: o webhook de verdade, com o n8n respondido pelo
+ * teste; depois da venda, o pré-cadastro vai do backend ao Eliteens falso — o
+ * corpo do contrato, com a `Chave` e o `User-Agent: Lobby/1.0`, sem CPF nem
+ * endereço do jovem (PF e PJ). Com o Eliteens fora (503), a venda fica enviada,
+ * a tela de sucesso mostra "O cadastro no Eliteens será reenviado." e nada vai de
+ * novo ao n8n; com o Lobby sem gravar, a linha pede para avisar a coordenação.
+ * Prints no computador e no celular.
  * E o mês que vira com o Resumo aberto (o relógio passa de 30/11 23h58 para
  * 01/12 00h01, com um redesenho da tela no meio): o Finalizar para, mostra a
  * turma e o número novos, e o segundo envio leva os dois; num aparelho em Manaus
@@ -56,14 +63,19 @@ import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
 
 const CONECTA = process.env.E2E_CONECTA;
+const ELITEENS = process.env.E2E_ELITEENS;
 const RAIZ = fileURLToPath(new URL('../../', import.meta.url));
 const PRINTS = `${resolve(RAIZ, process.env.E2E_PRINTS || 'tests/e2e/prints-da-rodada')}/`;
 const EMAIL = 'carla@e2e.sejaap.com.br';
 // O `LOBBY_N8N_TOKEN` do `apoio/settings_e2e.py`.
 const N8N = 'token-do-n8n-do-e2e';
-// O webhook de mentira do segundo teste: só existe no navegador do teste.
-const WEBHOOK_DE_TESTE = 'https://n8n.sejaap.com.br/webhook/eliteens-do-e2e';
-const LINHA_DO_WEBHOOK = "const ELITEENS_SEND_WEBHOOK_URL = '';";
+// O webhook da venda (TSK-1850), respondido pelo `n8nFalso`, no navegador.
+const WEBHOOK_DA_VENDA = 'https://n8n.sejaap.com.br/webhook/onboarding-cliente-eliteens';
+// A chave do Eliteens falso (`apoio/settings_e2e.py`), inventada.
+const CHAVE_DO_ELITEENS = 'chave-do-eliteens-do-e2e-0123456789abcdef';
+const ROTA_DO_PRE_CADASTRO = '/api/venda/eliteens/pre-cadastro';
+const LINHA_REENVIO = 'O cadastro no Eliteens será reenviado.';
+const LINHA_NAO_GRAVADO = 'O cadastro no Eliteens não foi registrado: avise a coordenação.';
 
 const CONTRATANTE = {
   nome: 'Renata Fagundes Albuquerque', cpf: '706.931.988-69', rg: '4.123.456',
@@ -101,8 +113,8 @@ mkdirSync(PRINTS, { recursive: true });
 
 /**
  * O n8n de mentira, no navegador: o CNPJ e o CEP respondem os dados inventados,
- * e o webhook de teste do Eliteens guarda o POST e responde como o n8n. Qualquer
- * outro endereço do n8n é abortado — nada vai ao de verdade.
+ * e o webhook do Eliteens guarda o POST e responde como o n8n. Qualquer outro
+ * endereço do n8n é abortado — nada vai ao de verdade.
  */
 async function n8nFalso(page) {
   const vendas = [];
@@ -127,7 +139,7 @@ async function n8nFalso(page) {
       }
       return json(route, { logradouro: 'Rua das Acácias', bairro: 'Centro', localidade: 'Florianópolis', uf: 'SC', cep: '88010-400' });
     }
-    if (caminho === new URL(WEBHOOK_DE_TESTE).pathname) {
+    if (caminho === new URL(WEBHOOK_DA_VENDA).pathname) {
       vendas.push(pedido.postDataJSON());
       return json(route, { received: true });
     }
@@ -137,20 +149,45 @@ async function n8nFalso(page) {
   return { vendas, outros };
 }
 
-/**
- * O index.html com o webhook de teste no lugar da URL vazia — só nesta página,
- * no navegador: o arquivo não muda. Se a linha não estiver lá, o teste para.
- */
-async function comWebhookDeTeste(page) {
-  await page.route((url) => url.pathname === '/' || url.pathname === '/index.html', async (route) => {
-    const resposta = await route.fetch();
-    const html = await resposta.text();
-    if (!html.includes(LINHA_DO_WEBHOOK)) throw new Error('A linha do ELITEENS_SEND_WEBHOOK_URL vazio não está no index.html.');
-    return route.fulfill({
-      response: resposta,
-      body: html.replace(LINHA_DO_WEBHOOK, `const ELITEENS_SEND_WEBHOOK_URL = '${WEBHOOK_DE_TESTE}';`),
-    });
-  });
+// O Eliteens falso (TSK-1850): o que o backend mandou a ele, e o Eliteens fora.
+async function preCadastrosRecebidos(request) {
+  return (await request.get(`${ELITEENS}/_recebidos`)).json();
+}
+async function eliteensFora(request) {
+  await request.post(`${ELITEENS}/_cair`);
+}
+
+// As respostas do backend ao pré-cadastro, para esperar a tela decidir a linha.
+function respostasDoPreCadastro(page) {
+  const vistas = [];
+  page.on('response', (r) => { if (new URL(r.url()).pathname === ROTA_DO_PRE_CADASTRO) vistas.push(r.status()); });
+  return vistas;
+}
+
+// O corpo que o Eliteens recebe numa venda PF de boleto 12× (o contrato da TSK-1849).
+function preCadastroPf(contrato, mudancas = {}) {
+  return {
+    numero_venda: contrato,
+    vendido_em: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}-03:00$/),
+    consultor: { nome: 'Carla do E2E', email: EMAIL },
+    aluno: { nome: PARTICIPANTE.nome, nascimento: NASCIMENTO, email: PARTICIPANTE.email },
+    // Na PF, o responsável é o contratante.
+    responsavel: { nome: CONTRATANTE.nome, whatsapp: CONTRATANTE.telefone, email: CONTRATANTE.email },
+    empresa: null,
+    origem: 'pro',
+    modalidade: 'completa',
+    turma: TURMA,
+    inicio: '2027-02-01',
+    pagamento: { forma: 'boleto', qtd_parcelas: 12, valor_parcela: 547, valor_total: 6564 },
+    ...mudancas,
+  };
+}
+
+// O pré-cadastro nunca leva CPF nem endereço (nem os do contratante).
+function semCpfNemEndereco(corpo) {
+  const texto = JSON.stringify(corpo);
+  expect(texto).not.toMatch(/cpf|endereco|logradouro|cep|Acácias|Felipe Schmidt/i);
+  for (const cpf of [PARTICIPANTE.cpf, CONTRATANTE.cpf, OUTRO_CPF]) expect(texto).not.toContain(cpf.replace(/\D/g, ''));
 }
 
 // O card da categoria pelo nome exato: "Produtos" também está em "6 produtos".
@@ -269,9 +306,10 @@ async function perguntasAoConecta(request) {
 
 test.beforeEach(async ({ request }) => {
   await request.post(`${CONECTA}/_clientes/limpar`);
+  await request.post(`${ELITEENS}/_limpar`);
 });
 
-test('o card sem preço, o que falta em cada etapa, a turma travada, o Resumo da PF e o Finalizar travado', async ({ page, request }) => {
+test('o card sem preço, o que falta em cada etapa, a turma travada, o Resumo da PF e o Finalizar liberado', async ({ page, request }) => {
   const n8n = await n8nFalso(page);
   await noDiaDaVenda(page);
   await entrar(page);
@@ -407,23 +445,22 @@ test('o card sem preço, o que falta em cada etapa, a turma travada, o Resumo da
   // ELT-261210 (o dia da venda), o 3 do boleto e cinco aleatórios.
   await expect(page.locator('[data-numero-contrato]')).toHaveText(/^ELT-2612103\d{5}$/);
 
-  // 5. O Finalizar travado, com o aviso, e nada foi ao n8n.
-  await expect(page.locator('[data-envio-nao-configurado]')).toContainText('Envio do Eliteens ainda não configurado.');
-  await expect(finalizar(page)).toBeDisabled();
-  // A tela rola dentro dela: o print pega o fim do Resumo (o aviso e o botão).
+  // 5. O webhook ligado (TSK-1850): sem o aviso de envio não configurado, e o
+  // Finalizar liberado. Nada saiu ainda.
+  await expect(page.locator('[data-envio-nao-configurado]')).toHaveCount(0);
+  await expect(finalizar(page)).toBeEnabled();
+  // A tela rola dentro dela: o print pega o fim do Resumo (o botão).
   await finalizar(page).scrollIntoViewIfNeeded();
-  await page.screenshot({ path: PRINTS + '36-eliteens-resumo-envio-nao-configurado.png', fullPage: true });
-  await finalizar(page).click({ force: true });
-  await etapa(page, 'Confirme o pedido');
+  await page.screenshot({ path: PRINTS + '36-eliteens-resumo-pf.png', fullPage: true });
   expect(n8n.vendas).toEqual([]);
   expect(n8n.outros).toEqual([]);
   // Nem o Conecta foi perguntado.
   expect(await perguntasAoConecta(request)).toEqual([]);
 });
 
-test('com um webhook de teste, contratante PF: o POST é o JSON combinado com o n8n, e o /api/venda/validar o confere', async ({ page, request }) => {
-  await comWebhookDeTeste(page);
+test('contratante PF: o POST é o JSON combinado com o n8n, o /api/venda/validar o confere, e o pré-cadastro chega ao Eliteens', async ({ page, request }) => {
   const n8n = await n8nFalso(page);
+  const preCadastro = respostasDoPreCadastro(page);
   await noDiaDaVenda(page);
   await entrar(page);
   await abrirEliteens(page);
@@ -442,12 +479,29 @@ test('com um webhook de teste, contratante PF: o POST é o JSON combinado com o 
 
   await finalizar(page).click();
   await expect(page.locator('[data-protocolo]')).toHaveText(contrato);
+  await expect(page.getByRole('heading', { name: 'Venda enviada!' })).toBeVisible();
   await expect(page.getByText('Número do contrato')).toBeVisible();
   await expect(page.getByText(/12× de R\$\s547,00/)).toBeVisible();
-  await page.screenshot({ path: PRINTS + '37-eliteens-sucesso-webhook-de-teste.png', fullPage: true });
+  // O pré-cadastro chegou ao Eliteens (TSK-1850): nenhuma linha a mais na tela.
+  await expect.poll(() => preCadastro).toEqual([201]);
+  await expect(page.locator('[data-pre-cadastro]')).toHaveCount(0);
+  await page.screenshot({ path: PRINTS + '37-eliteens-sucesso-pf.png', fullPage: true });
   expect(n8n.outros).toEqual([]);
   expect(n8n.vendas).toHaveLength(1);
   const [venda] = n8n.vendas;
+
+  // O POST do backend ao Eliteens: o contrato, com a chave e o User-Agent; na PF
+  // o responsável é o contratante; sem CPF nem endereço.
+  const recebidos = await preCadastrosRecebidos(request);
+  expect(recebidos).toHaveLength(1);
+  expect(recebidos[0].authorization).toBe(`Chave ${CHAVE_DO_ELITEENS}`);
+  expect(recebidos[0]['user-agent']).toBe('Lobby/1.0');
+  expect(recebidos[0].corpo).toEqual(preCadastroPf(contrato));
+  expect(Object.keys(recebidos[0].corpo)).toEqual([
+    'numero_venda', 'vendido_em', 'consultor', 'aluno', 'responsavel', 'empresa', 'origem', 'modalidade', 'turma',
+    'inicio', 'pagamento',
+  ]);
+  semCpfNemEndereco(recebidos[0].corpo);
 
   // 6. O contrato do n8n, chave a chave e na ordem combinada; a mais, só o
   // `numero_contrato`, o comprovante e o `enviado_por`.
@@ -529,6 +583,48 @@ test('com um webhook de teste, contratante PF: o POST é o JSON combinado com o 
   expect(await perguntasAoConecta(request)).toEqual([]);
 });
 
+test('o pré-cadastro falhando (o Eliteens fora): a venda fica enviada, a linha do reenvio aparece e nada vai de novo ao n8n', async ({ page, request }) => {
+  const n8n = await n8nFalso(page);
+  const preCadastro = respostasDoPreCadastro(page);
+  await eliteensFora(request);
+  await noDiaDaVenda(page);
+  await entrar(page);
+  await abrirEliteens(page);
+  await contratante(page);
+  await continuar(page);
+  await participante(page);
+  await continuar(page);
+  await turma(page);
+  await continuar(page);
+  await boletoEm12(page);
+  await continuar(page);
+  await etapa(page, 'Confirme o pedido');
+  const contrato = await page.locator('[data-numero-contrato]').textContent();
+
+  await finalizar(page).click();
+  await expect(page.getByRole('heading', { name: 'Venda enviada!' })).toBeVisible();
+  await expect(page.locator('[data-protocolo]')).toHaveText(contrato);
+  await expect(page.locator('[data-pre-cadastro="pendente"]')).toContainText(LINHA_REENVIO);
+  // O backend gravou e respondeu de primeira (o Eliteens fora não é erro do
+  // Lobby): a tela não repetiu.
+  expect(preCadastro).toEqual([201]);
+  await page.screenshot({ path: PRINTS + '48-eliteens-sucesso-pre-cadastro-pendente.png', fullPage: true });
+
+  // A venda não é reenviada: um POST ao n8n, e o Finalizar saiu da tela.
+  await page.waitForTimeout(1500);
+  expect(n8n.vendas).toHaveLength(1);
+  expect(n8n.vendas[0].id_venda).toBe(contrato);
+  expect(n8n.outros).toEqual([]);
+  await expect(finalizar(page)).toHaveCount(0);
+  // O Eliteens recebeu uma tentativa (o 503), com o corpo do contrato; o
+  // reenvio é do cron do backend.
+  const recebidos = await preCadastrosRecebidos(request);
+  expect(recebidos).toHaveLength(1);
+  expect(recebidos[0].corpo).toEqual(preCadastroPf(contrato));
+  semCpfNemEndereco(recebidos[0].corpo);
+  expect(await perguntasAoConecta(request)).toEqual([]);
+});
+
 test('celular (390 px): endereço próprio do participante, RG, Instagram "Sim" e cartão à vista', async ({ browser, request }) => {
   const contexto = await browser.newContext({
     baseURL: process.env.E2E_URL,
@@ -590,21 +686,41 @@ test('celular (390 px): endereço próprio do participante, RG, Instagram "Sim" 
     await expect(page.locator('[data-modalidade-resumo]')).toHaveText('Online');
     // ELT-261210 (o dia da venda), o 1 do cartão e cinco aleatórios.
     await expect(page.locator('[data-numero-contrato]')).toHaveText(/^ELT-2612101\d{5}$/);
-    await expect(page.locator('[data-envio-nao-configurado]')).toBeVisible();
-    await expect(finalizar(page)).toBeDisabled();
+    await expect(page.locator('[data-envio-nao-configurado]')).toHaveCount(0);
+    await expect(finalizar(page)).toBeEnabled();
     await finalizar(page).scrollIntoViewIfNeeded();
     await page.screenshot({ path: PRINTS + '40-eliteens-resumo-390.png', fullPage: true });
     expect(n8n.vendas).toEqual([]);
+
+    // O Eliteens fora (TSK-1850): a venda vai, a tela de sucesso mostra a linha
+    // do reenvio, e nada vai de novo ao n8n.
+    await eliteensFora(request);
+    const contrato = await page.locator('[data-numero-contrato]').textContent();
+    await finalizar(page).click();
+    await expect(page.getByRole('heading', { name: 'Venda enviada!' })).toBeVisible();
+    await expect(page.locator('[data-protocolo]')).toHaveText(contrato);
+    await expect(page.locator('[data-pre-cadastro="pendente"]')).toContainText(LINHA_REENVIO);
+    await page.screenshot({ path: PRINTS + '49-eliteens-sucesso-pre-cadastro-pendente-390.png', fullPage: true });
+    expect(n8n.vendas).toHaveLength(1);
     expect(n8n.outros).toEqual([]);
+    // O backend tentou uma vez; o corpo é o do celular: endereço próprio do
+    // participante, que não vai, e o cartão à vista.
+    const recebidos = await preCadastrosRecebidos(request);
+    expect(recebidos).toHaveLength(1);
+    expect(recebidos[0].corpo).toEqual(preCadastroPf(contrato, {
+      origem: 'externo', modalidade: 'online',
+      pagamento: { forma: 'cartao', qtd_parcelas: 1, valor_parcela: 4990, valor_total: 4990 },
+    }));
+    semCpfNemEndereco(recebidos[0].corpo);
     expect(await perguntasAoConecta(request)).toEqual([]);
   } finally {
     await contexto.close();
   }
 });
 
-test('com um webhook de teste, contratante PJ: o CNPJ validado, o responsável pedido e o POST da empresa', async ({ page, request }) => {
-  await comWebhookDeTeste(page);
+test('contratante PJ: o CNPJ validado, o responsável pedido, o POST da empresa e o pré-cadastro com ela', async ({ page, request }) => {
   const n8n = await n8nFalso(page);
+  const preCadastro = respostasDoPreCadastro(page);
   await noDiaDaVenda(page);
   await entrar(page);
   await abrirEliteens(page);
@@ -683,9 +799,23 @@ test('com um webhook de teste, contratante PJ: o CNPJ validado, o responsável p
   await finalizar(page).click();
   await expect(page.locator('[data-protocolo]')).toHaveText(contrato);
   await expect(page.getByText(EMPRESA.razao_social, { exact: true }).first()).toBeVisible();
+  await expect.poll(() => preCadastro).toEqual([201]);
+  await expect(page.locator('[data-pre-cadastro]')).toHaveCount(0);
+  await page.screenshot({ path: PRINTS + '50-eliteens-sucesso-pj.png', fullPage: true });
   expect(n8n.outros).toEqual([]);
   expect(n8n.vendas).toHaveLength(1);
   const [venda] = n8n.vendas;
+
+  // O pré-cadastro da PJ: o responsável é o informado, e vai a empresa.
+  const recebidos = await preCadastrosRecebidos(request);
+  expect(recebidos).toHaveLength(1);
+  expect(recebidos[0].corpo).toEqual(preCadastroPf(contrato, {
+    responsavel: { nome: RESPONSAVEL.nome, whatsapp: RESPONSAVEL.whatsapp, email: RESPONSAVEL.email },
+    empresa: { cnpj: '46821357000131', nome: EMPRESA.razao_social },
+    origem: 'externo',
+    modalidade: 'presencial',
+  }));
+  semCpfNemEndereco(recebidos[0].corpo);
 
   // 4. O contratante empresa e o responsável; o resto como na PF.
   const { comprovante_valores: valores, comprovante_erro: erro } = venda;
@@ -782,12 +912,28 @@ test('celular (390 px), contratante PJ: o CNPJ validado, o responsável e o Resu
     await expect(page.locator('[data-modalidade-resumo]')).toHaveText('Online');
     // ELT-261210 (o dia da venda), o 0 do Pix e cinco aleatórios.
     await expect(page.locator('[data-numero-contrato]')).toHaveText(/^ELT-2612100\d{5}$/);
-    await expect(page.locator('[data-envio-nao-configurado]')).toBeVisible();
-    await expect(finalizar(page)).toBeDisabled();
+    await expect(page.locator('[data-envio-nao-configurado]')).toHaveCount(0);
+    await expect(finalizar(page)).toBeEnabled();
     await page.locator('[data-responsavel-nome-resumo]').scrollIntoViewIfNeeded();
     await page.screenshot({ path: PRINTS + '47-eliteens-resumo-pj-390.png', fullPage: true });
     expect(n8n.vendas).toEqual([]);
+
+    // O Lobby sem gravar o pré-cadastro (TSK-1850): a rota responde 502 nas
+    // três tentativas. A venda vai, a tela de sucesso pede para avisar a
+    // coordenação, e nada vai de novo ao n8n nem ao Eliteens.
+    let tentativas = 0;
+    await page.route(`**${ROTA_DO_PRE_CADASTRO}`, (route) => {
+      tentativas += 1;
+      return route.fulfill({ status: 502, contentType: 'text/html', body: '<html>Bad Gateway</html>' });
+    });
+    await finalizar(page).click();
+    await expect(page.getByRole('heading', { name: 'Venda enviada!' })).toBeVisible();
+    await expect(page.locator('[data-pre-cadastro="nao_gravado"]')).toContainText(LINHA_NAO_GRAVADO, { timeout: 15 * 1000 });
+    expect(tentativas).toBe(3);
+    await page.screenshot({ path: PRINTS + '51-eliteens-sucesso-nao-gravado-390.png', fullPage: true });
+    expect(n8n.vendas).toHaveLength(1);
     expect(n8n.outros).toEqual([]);
+    expect(await preCadastrosRecebidos(request)).toEqual([]);
     expect(await perguntasAoConecta(request)).toEqual([]);
   } finally {
     await contexto.close();
@@ -826,7 +972,6 @@ async function redesenha(page) {
 }
 
 test('o mês vira com o Resumo aberto: o Finalizar para, mostra a turma e o número novos, e o segundo envio leva os dois', async ({ page }) => {
-  await comWebhookDeTeste(page);
   const n8n = await n8nFalso(page);
   // 23h58 de 30/11/2026 em Brasília: a turma de novembro.
   await page.clock.setFixedTime(new Date('2026-11-30T23:58:00-03:00'));
@@ -865,7 +1010,6 @@ test('aparelho em Manaus: o mês de Brasília vira e o dia do aparelho não; o F
   });
   const page = await contexto.newPage();
   try {
-    await comWebhookDeTeste(page);
     const n8n = await n8nFalso(page);
     // 22h58 de 30/11 em Manaus (23h58 em Brasília): a turma de novembro, o dia 30.
     await page.clock.setFixedTime(new Date('2026-11-30T23:58:00-03:00'));
