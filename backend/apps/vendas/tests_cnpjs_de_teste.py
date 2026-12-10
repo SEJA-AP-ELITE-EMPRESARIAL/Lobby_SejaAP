@@ -9,8 +9,9 @@ lado do servidor:
   CNPJs inválidos continua recusado;
 - o comprovante de quem chega com um CNPJ da lista é recusado (422), sem gravar
   nada e sem perguntar ao Conecta;
-- o `/api/venda/validar` (o n8n, com um POST montado à mão no webhook) recusa
-  com o `valores_invalidos` de sempre, antes de olhar o comprovante;
+- o `/api/venda/validar` (o n8n, com o CNPJ no `comprovante_valores` que
+  repassa) recusa com o `valores_invalidos` de sempre, antes de olhar o
+  comprovante;
 - a pergunta "cliente ativo?" do Casais segue igual.
 
 Só os três falsos aparecem aqui (regra de nomes reais): o real está só na lista.
@@ -133,10 +134,28 @@ class RotaDaListaTest(TestCase):
     def test_so_get(self):
         self.assertEqual(cliente_logado().post(self.ROTA, {}, format="json").status_code, 405)
 
+    def test_balde_proprio_nao_gasta_o_do_catalogo(self):
+        """A tela pede a lista a cada abertura, junto do catálogo: o 429 de um não
+        chega antes por causa do outro."""
+        from apps.catalogo.throttling import CatalogoPublicoThrottle
+
+        from .throttling import CnpjsDeTesteThrottle
+
+        cache.clear()
+        self.addCleanup(cache.clear)
+        cliente = cliente_logado()
+        with patch.object(CatalogoPublicoThrottle, "THROTTLE_RATES", {"catalogo_publico": "1/min"}), \
+                patch.object(CnpjsDeTesteThrottle, "THROTTLE_RATES", {"cnpjs_de_teste": "1/min"}):
+            self.assertEqual(cliente.get("/api/catalogo").status_code, 200)
+            self.assertEqual(cliente.get("/api/catalogo").status_code, 429)
+            self.assertEqual(cliente.get(self.ROTA).status_code, 200)
+            self.assertEqual(cliente.get(self.ROTA).status_code, 429)
+
 
 class ComprovanteTest(TestCase):
     """A tela não pede o comprovante da venda de teste; quem pede é uma aba com a
-    tela de antes ou um POST montado à mão, e leva 422, sem nada gravado."""
+    tela de antes (só o Casais traz o CNPJ) ou um POST montado à mão, e leva 422,
+    sem nada gravado."""
 
     def setUp(self):
         cache.clear()

@@ -35,13 +35,12 @@ from rest_framework import HTTP_HEADER_ENCODING
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
-from apps.catalogo.throttling import CatalogoPublicoThrottle
 from apps.contas.autenticacao import JWTRevalidado
 from config.real_ip import ip_do_cliente
 
 from .cnpjs_de_teste import RECUSA_DA_VALIDACAO, cnpj_de_teste_em, para_o_navegador
 from .servicos import VendaRecusada, emitir, validar
-from .throttling import ComprovanteThrottle
+from .throttling import CnpjsDeTesteThrottle, ComprovanteThrottle
 
 logger = logging.getLogger(__name__)
 
@@ -182,13 +181,14 @@ def validar_comprovante(request):
 @api_view(["GET"])
 @authentication_classes([JWTRevalidado])
 @permission_classes([IsAuthenticated])
-@throttle_classes([CatalogoPublicoThrottle])
+@throttle_classes([CnpjsDeTesteThrottle])
 def cnpjs_de_teste(request):
     """A lista dos CNPJs de teste (TSK-1846), para a tela.
 
-    Com a sessão, como o catálogo (e no mesmo teto): a tela a busca uma vez, ao
-    abrir o lobby, e de novo no envio se ela não tiver vindo. É a mesma lista que
-    o servidor confere (`apps.vendas.cnpjs_de_teste`): um lugar só.
+    Com a sessão, como o catálogo, mas num balde próprio (`cnpjs_de_teste`): a
+    tela a busca uma vez, ao abrir o lobby, e de novo no envio se ela não tiver
+    vindo. É a mesma lista que o servidor confere (`apps.vendas.cnpjs_de_teste`):
+    um lugar só.
     """
     resposta = Response(para_o_navegador())
     # Atrás da Cloudflare, nenhuma resposta de rota com sessão fica na borda.
