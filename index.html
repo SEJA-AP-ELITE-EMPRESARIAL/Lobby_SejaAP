@@ -653,10 +653,11 @@ function enviadoPor(sessao) {
 // as métricas não contam), nem o POST ao webhook. Devolve um `VendaDeTeste` com
 // o payload que teria saído (com o `enviado_por`, e o comprovante que não foi
 // pedido). Sem a lista (não veio na abertura), ela é buscada aqui; se nem assim
-// vier, a venda segue para o comprovante: com o backend no ar (a lista falhou
-// sozinha, um 429 ou um 5xx de passagem), ele recusa a venda de teste com 422
-// pelo `valores.cnpj`; com o backend fora, o real sai sem comprovante, e o n8n
-// o manda para conferência (os falsos nem passam no `isCNPJ` sem a lista).
+// vier (nem a reserva da aba, ver `carregaCnpjsDeTeste`), a venda segue para o
+// comprovante: com o backend no ar (a lista falhou sozinha, um 429 ou um 5xx de
+// passagem), ele recusa a venda de teste com 422 pelo `valores.cnpj`; com o
+// backend fora, o real sai sem comprovante, e o n8n o manda para conferência
+// (os falsos nem passam no `isCNPJ` sem a lista).
 async function enviaVenda({ url, payload, valores, tokenDeQuemAutoriza, geracao, aoPartir }) {
   if (!cnpjsDeTeste.mapa) await carregaCnpjsDeTeste();
   if (geracao !== sessaoLobby.geracao) throw new SessaoTrocada();
@@ -994,8 +995,9 @@ const onlyDigits = (v) => String(v || '').replace(/\D/g, '');
  * A lista NÃO mora aqui: vem do backend (`GET /api/venda/cnpjs-de-teste`), que
  * confere a mesma (`apps/vendas/cnpjs_de_teste.py`) no comprovante e na
  * validação do n8n. É buscada ao abrir o lobby, com o catálogo, e de novo no
- * envio se ainda não tiver vindo. Sem ela (o backend fora desde a abertura), os
- * falsos são CNPJ inválido, como sempre foram.
+ * envio se ainda não tiver vindo; a última que veio fica guardada na aba, de
+ * reserva para a rota que não responde. Sem nenhuma das duas, os falsos são CNPJ
+ * inválido, como sempre foram.
  *
  * Bloco autossuficiente (sem `onlyDigits`): os testes de `tests/front/` o leem
  * sozinho. */
@@ -1004,6 +1006,22 @@ const CNPJS_DE_TESTE_ROTA = '/api/venda/cnpjs-de-teste';
 // novo se ela não veio. Uma rota que não responde não pode deixar o lobby em
 // "Abrindo…" nem o Finalizar parado: estourou, é a lista indisponível.
 const CNPJS_DE_TESTE_PRAZO_MS = 10 * 1000;
+// A última lista que a rota deu, nesta aba (o `sessionStorage`, como a sessão):
+// a reserva para quando a rota não responder. O caso é a aba recarregada com o
+// backend fora — a sessão guardada abre sem conferir, e sem a reserva o CNPJ
+// real da lista sairia como venda de verdade. Entrar pede o backend, então toda
+// aba logada já recebeu a lista uma vez. Quem manda é sempre a rota: a reserva
+// só é lida quando ela falha e ainda não há lista.
+const CNPJS_DE_TESTE_CHAVE = 'lobby.cnpjsDeTeste';
+function guardaDaListaDeTeste() {
+  try { return sessionStorage; } catch { return null; }
+}
+function recuperaCnpjsDeTeste() {
+  try {
+    const bruta = guardaDaListaDeTeste().getItem(CNPJS_DE_TESTE_CHAVE);
+    return !!bruta && guardaCnpjsDeTeste(JSON.parse(bruta));
+  } catch { return false; }
+}
 // `mapa`: Map(14 dígitos → nome, ou null no real). null = a lista ainda não veio.
 const cnpjsDeTeste = { mapa: null };
 // Só a máscara sai (ponto, hífen, barra, espaço), como no servidor: o que sobra
@@ -1029,19 +1047,22 @@ function guardaCnpjsDeTeste(d) {
   return true;
 }
 // Busca a lista. Só o fim da sessão lança (quem cuida é o login); rede, 5xx,
-// resposta fora do contrato e o prazo estourado deixam como estava, e devolvem
-// false.
+// resposta fora do contrato e o prazo estourado devolvem false, e deixam a
+// lista como estava — ou, se ainda não havia, a da reserva desta aba.
 async function carregaCnpjsDeTeste({ prazoMs = CNPJS_DE_TESTE_PRAZO_MS } = {}) {
   const controle = typeof AbortController === 'function' ? new AbortController() : null;
   const prazo = controle ? setTimeout(() => controle.abort(), prazoMs) : null;
   try {
     const r = await apiFetch(CNPJS_DE_TESTE_ROTA, { cache: 'no-store', ...(controle ? { signal: controle.signal } : {}) });
     if (!r.ok) throw new Error('HTTP ' + r.status);
-    if (!guardaCnpjsDeTeste(await r.json())) throw new Error('resposta sem cnpjs');
+    const d = await r.json();
+    if (!guardaCnpjsDeTeste(d)) throw new Error('resposta sem cnpjs');
+    try { guardaDaListaDeTeste().setItem(CNPJS_DE_TESTE_CHAVE, JSON.stringify({ cnpjs: d.cnpjs })); } catch { /* sem onde guardar */ }
     return true;
   } catch (e) {
     if (fimDeSessao(e)) throw e;
     console.warn('[lobby] lista de CNPJs de teste indisponível.', e);
+    if (!cnpjsDeTeste.mapa && recuperaCnpjsDeTeste()) console.warn('[lobby] usando a lista de CNPJs de teste guardada nesta aba.');
     return false;
   } finally {
     clearTimeout(prazo);

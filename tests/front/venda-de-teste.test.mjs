@@ -95,9 +95,19 @@ function regraPadrao(url) {
   return resposta(404, {});
 }
 
-function lobby({ regra = regraPadrao, lista = LISTA, logado = true } = {}) {
+// Um `sessionStorage` de verdade, em memória, para a reserva da lista.
+function guardaEmMemoria() {
+  const itens = new Map();
+  return {
+    itens,
+    getItem: (k) => (itens.has(k) ? itens.get(k) : null),
+    setItem: (k, v) => { itens.set(k, String(v)); },
+    removeItem: (k) => { itens.delete(k); },
+  };
+}
+
+function lobby({ regra = regraPadrao, lista = LISTA, logado = true, guarda = { getItem: () => null, setItem: () => {}, removeItem: () => {} } } = {}) {
   const fetch = fetchDeMentira(regra);
-  const guarda = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
   const api = new Function(
     'fetch', 'sessionStorage', 'ERRO_AUTORIZACAO_PADRAO', 'CASAIS_MAX_PARCELAS_CARTAO', 'ELITEENS_MAX_PARCELAS', 'CNPJ_WEBHOOK_URL',
     TRECHOS + `\nreturn { ${EXPOSTOS.join(', ')} };`,
@@ -292,6 +302,40 @@ test('sem a lista nem no envio (o backend fora), a venda segue como sempre', asy
   assert.deepEqual(enviada, { received: true });
   assert.equal(n8n(l).length, 1);
   assert.equal(n8n(l)[0].corpo.comprovante_erro, 'http_503');
+});
+
+test('a aba recarregada com o backend fora: vale a lista que a rota deu antes, e o real não sai', async () => {
+  const guarda = guardaEmMemoria();
+  // Ao entrar, com o backend no ar: a rota dá a lista, e a aba a guarda.
+  const antes = lobby({ lista: null, guarda });
+  assert.equal(await antes.carregaCnpjsDeTeste(), true);
+  assert.deepEqual(JSON.parse(guarda.itens.get('lobby.cnpjsDeTeste')), { cnpjs: LISTA });
+
+  // Recarregou com o backend fora: a rota falha, e a reserva entra.
+  const fora = (url) => (url.startsWith('/api/') ? resposta(503, {}) : resposta(200, { received: true }));
+  const depois = lobby({ lista: null, guarda, regra: fora });
+  assert.equal(await depois.carregaCnpjsDeTeste(), false);
+  assert.equal(depois.nomeDoCnpjDeTeste(FALSO_1), 'Empresa Teste 1');
+  const enviada = await depois.enviaVenda(envio(depois, NO_PAPEL_DO_REAL));
+  assert.ok(enviada instanceof depois.VendaDeTeste);
+  assert.equal(n8n(depois).length, 0);
+  assert.equal(depois.fetch.para('/api/venda/comprovante').length, 0);
+});
+
+test('a reserva só vale sem a lista da rota, e a estragada é ignorada', async () => {
+  // A rota respondeu: a reserva (outra lista) não é lida.
+  const guarda = guardaEmMemoria();
+  guarda.setItem('lobby.cnpjsDeTeste', JSON.stringify({ cnpjs: { [FALSO_3.replace(/\D/g, '')]: 'Outra' } }));
+  const l = lobby({ lista: null, guarda });
+  assert.equal(await l.carregaCnpjsDeTeste(), true);
+  assert.equal(l.nomeDoCnpjDeTeste(FALSO_3), 'Empresa Teste 3');
+
+  // Reserva estragada e a rota fora: sem lista, como antes.
+  const estragada = guardaEmMemoria();
+  estragada.setItem('lobby.cnpjsDeTeste', '{nao é json');
+  const m = lobby({ lista: null, guarda: estragada, regra: () => resposta(503, {}) });
+  assert.equal(await m.carregaCnpjsDeTeste(), false);
+  assert.equal(m.cnpjsDeTeste.mapa, null);
 });
 
 test('o 401 na busca da lista para a venda: nada vai ao n8n', async () => {

@@ -674,9 +674,12 @@ e procura um CNPJ da lista em todo o corpo, inclusive no `casais.documento`.
 Elite, APN, DH, DH - Avaliação e Eliteens (o bloco dela não tem o `cnpj`; os
 falsos já são "CNPJ inválido" nela, mas o real sairia como venda de verdade); (2)
 um POST montado à mão no webhook com o CNPJ só no topo do payload; (3) a tela
-nova **sem a lista** (o backend fora do ar ao abrir e ao finalizar; a busca tem
-prazo de 10 s, e estourado conta como fora, para não prender a abertura): os falsos
-viram "CNPJ inválido", e o real sai sem comprovante, pelo *Conferir* do n8n.
+nova **sem lista nenhuma**: o backend fora ao abrir e ao finalizar (a busca tem
+prazo de 10 s, e estourado conta como fora, para não prender a abertura) **e**
+sem a reserva da aba. A tela guarda no `sessionStorage` da aba a última lista
+que a rota deu e a usa quando a rota não responde, então a aba recarregada com
+o backend fora segue reconhecendo a lista; sem as duas, os falsos viram "CNPJ
+inválido", e o real sai sem comprovante, pelo *Conferir* do n8n.
 Fechar (1) e (2) pediria o n8n comparar o CNPJ do topo com o do bloco. Na
 prática: **teste com o real só numa aba recarregada depois do deploy e com o
 aviso amarelo "Venda de TESTE" na tela**; sem o aviso, não finalize.
