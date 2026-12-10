@@ -21,7 +21,8 @@ class Migration(migrations.Migration):
             fields=[
                 ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
                 ('protocolo', models.CharField(help_text='O número da venda (ELT-AAMMDDPRRRRR), o mesmo do comprovante e do n8n.', max_length=40, unique=True, verbose_name='protocolo')),
-                ('corpo', models.JSONField(verbose_name='corpo enviado ao Eliteens')),
+                ('comprovante', models.UUIDField(verbose_name='comprovante da venda')),
+                ('corpo', models.JSONField(help_text='Vazio depois de enviado.', verbose_name='corpo enviado ao Eliteens')),
                 ('situacao', models.CharField(choices=[('pendente_envio', 'pendente de envio'), ('enviado', 'enviado'), ('erro', 'erro')], db_index=True, default='pendente_envio', max_length=20, verbose_name='situação')),
                 ('tentativas', models.PositiveIntegerField(default=0, verbose_name='tentativas')),
                 ('ultimo_erro', models.CharField(blank=True, default='', max_length=500, verbose_name='último erro')),

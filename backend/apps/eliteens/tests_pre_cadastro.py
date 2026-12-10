@@ -11,7 +11,10 @@ O "Como confirmo" da TSK-1850:
    nada é gravado (nem vai ao Eliteens);
 3. o 503 deixa pendente, e o comando o manda quando o Eliteens volta; o 400 vira
    `erro`, com o motivo, e o comando não o reenvia;
-4. o mesmo protocolo duas vezes: uma linha, um POST.
+4. o mesmo protocolo duas vezes: uma linha, um POST (e outra venda que sorteou
+   o mesmo número recebe 409, sem calar a primeira).
+
+Depois de `enviado`, o corpo (dado de menor) sai da linha.
 
 Pessoas, e-mails e CNPJs são inventados (domínio exemplo.invalid; CNPJ de dígito
 válido).
@@ -19,6 +22,7 @@ válido).
 import datetime
 import io
 import json
+import uuid
 from unittest import mock
 
 from django.contrib.auth.models import User
@@ -146,7 +150,9 @@ class EnvioTest(Base):
         }
         self.assertEqual(pedido["corpo"], esperado)
         self.assertEqual(list(pedido["corpo"]), list(esperado))
-        self.assertEqual(pre.corpo, esperado)
+        # Recebido pelo Eliteens, o dado do menor sai do Lobby.
+        self.assertEqual(pre.corpo, {})
+        self.assertEqual(pre.comprovante, ComprovanteVenda.objects.get().pk)
         # A data com o fuso de Brasília, como o contrato pede.
         self.assertRegex(pedido["corpo"]["vendido_em"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}-03:00$")
         texto = json.dumps(pedido["corpo"]).lower()
@@ -297,15 +303,52 @@ class RepetidoTest(Base):
         """Quem cuida do pendente é o reenvio, e não a tela repetindo."""
         self.responde(503, {"erro": "integracao_desligada", "mensagem": "x"})
         token = self.comprovante()
-        self.envia(pre_pf(), token)
+        with self.assertLogs("apps.eliteens", level="WARNING"):
+            self.envia(pre_pf(), token)
         self.responde(None, None)
-        # Outro comprovante da mesma venda (a tela pediu de novo) e dados mudados.
-        ComprovanteVenda.objects.all().delete()
-        outra = self.envia(pre_pf(nome="Outro Nome"), self.comprovante())
+        # A tela repetindo (o mesmo comprovante), com dados mudados: vale o primeiro.
+        outra = self.envia(pre_pf(nome="Outro Nome"), token)
         self.assertEqual(outra.status_code, 200)
         self.assertEqual(outra.json()["situacao"], "pendente_envio")
         self.assertEqual(len(self.recebidas), 1)
         self.assertEqual(PreCadastroEliteens.objects.get().corpo["aluno"]["nome"], JOVEM["nome"])
+
+    def test_outra_venda_com_o_mesmo_numero_recebe_409_e_nao_cala_a_primeira(self):
+        """Os cinco dígitos sorteados coincidiram: outro comprovante, outra venda."""
+        self.envia(pre_pf(), self.comprovante())
+        with self.assertLogs("apps.eliteens.servicos", level="ERROR") as logs:
+            resposta = self.envia(pre_pf(nome="Outro Aluno da Silva"), self.comprovante())
+        self.assertEqual(resposta.status_code, 409)
+        self.assertEqual(resposta["Cache-Control"], "no-store")
+        pre = PreCadastroEliteens.objects.get()
+        self.assertEqual(pre.situacao, Situacao.ENVIADO)
+        self.assertEqual(len(self.recebidas), 1)
+        self.assertIn(PROTOCOLO, logs.output[0])
+        self.assertNotIn("Outro Aluno", logs.output[0])
+
+    def test_dois_pedidos_juntos_da_mesma_venda_um_post(self):
+        """A corrida: o segundo não acha a linha, bate no índice único e acha."""
+        token = self.comprovante()
+        PreCadastroEliteens.objects.create(
+            protocolo=PROTOCOLO, comprovante=ComprovanteVenda.objects.get().pk, corpo={"x": 1},
+        )
+        real = servicos._gravado
+        with mock.patch.object(servicos, "_gravado", side_effect=[None, real(PROTOCOLO)]):
+            resposta = self.envia(pre_pf(), token)
+        self.assertEqual(resposta.status_code, 200, resposta.content)
+        self.assertEqual(resposta.json()["situacao"], "pendente_envio")
+        self.assertEqual(PreCadastroEliteens.objects.count(), 1)
+        self.assertEqual(self.recebidas, [])
+
+    def test_a_corrida_com_outra_venda_tambem_e_409(self):
+        token = self.comprovante()
+        PreCadastroEliteens.objects.create(protocolo=PROTOCOLO, comprovante=uuid.uuid4(), corpo={"x": 1})
+        real = servicos._gravado
+        with mock.patch.object(servicos, "_gravado", side_effect=[None, real(PROTOCOLO)]), \
+                self.assertLogs("apps.eliteens.servicos", level="ERROR"):
+            resposta = self.envia(pre_pf(), token)
+        self.assertEqual(resposta.status_code, 409)
+        self.assertEqual(self.recebidas, [])
 
     def test_o_repetido_ainda_confere_o_comprovante(self):
         self.envia(pre_pf(), self.comprovante())
@@ -323,6 +366,29 @@ class RespostasDoEliteensTest(Base):
         self.responde(200, {"id": 42})
         pre, situacao = self.registra()
         self.assertEqual((situacao, pre.situacao, pre.id_no_eliteens), ("enviado", "enviado", 42))
+
+    def test_2xx_sem_o_id_do_contrato_fica_pendente(self):
+        """Talvez nem seja o Eliteens (a URL errada): `enviado` é final, então não."""
+        for status, corpo in ((201, {}), (200, b"<html>ok</html>"), (201, {"id": "abc"})):
+            with self.subTest(status=status, corpo=corpo):
+                PreCadastroEliteens.objects.all().delete()
+                ComprovanteVenda.objects.all().delete()
+                self.responde(status, corpo)
+                with self.assertLogs("apps.eliteens.cliente", level="WARNING"):
+                    pre, situacao = self.registra()
+                self.assertEqual((situacao, pre.tentativas), ("pendente_envio", 1))
+                self.assertEqual(pre.ultimo_erro, f"HTTP {status} sem o id do contrato (confira a ELITEENS_URL)")
+                self.assertNotEqual(pre.corpo, {})
+
+    def test_408_e_429_ficam_pendentes(self):
+        for status in (408, 429):
+            with self.subTest(status=status):
+                PreCadastroEliteens.objects.all().delete()
+                ComprovanteVenda.objects.all().delete()
+                self.responde(status, {"erro": "devagar", "mensagem": "x"})
+                with self.assertLogs("apps.eliteens.cliente", level="WARNING"):
+                    pre, situacao = self.registra()
+                self.assertEqual((situacao, pre.ultimo_erro), ("pendente_envio", f"HTTP {status} devagar"))
 
     def test_503_fica_pendente(self):
         self.responde(503, {"erro": "integracao_desligada", "mensagem": "A integração com o Lobby está desligada."})
@@ -421,6 +487,7 @@ class ReenvioTest(Base):
         self.assertEqual(len(self.recebidas), 2)
         # O reenvio manda o mesmo corpo, gravado na primeira vez.
         self.assertEqual(self.recebidas[1]["corpo"], self.recebidas[0]["corpo"])
+        self.assertEqual(pre.corpo, {})
         self.assertEqual(self.recebidas[1]["cabecalhos"]["user-agent"], "Lobby/1.0")
         self.assertIn("1 enviado(s), 0 ainda pendente(s), 0 com erro", saida)
 

@@ -13,6 +13,8 @@ O QUE O ELITEENS RESPONDE, E O QUE ISSO VIRA AQUI
     401        a chave errada ou ausente           → erro
     413        o corpo acima de 16 KB              → erro
     503        o Eliteens sem a chave dele         → pendente (outro 5xx também)
+    408, 429   passageiros                        → pendente
+    200/201 sem o `id` (não é o Eliteens?)         → pendente
     rede, lento (`TIMEOUT`) ou sem resposta        → pendente
 
 Outro 4xx é erro, e um 3xx também (não é seguido: a URL configurada está
@@ -171,12 +173,18 @@ def enviar(corpo, protocolo=""):
     if status in (200, 201):
         identificador = _id_de(dados)
         if identificador is None:
-            logger.warning("pré-cadastro do Eliteens %s: HTTP %s sem o id do contrato", protocolo, status)
-        else:
-            logger.info("pré-cadastro do Eliteens %s: HTTP %s, id %s", protocolo, status, identificador)
+            # O contrato devolve o `id`. Sem ele, quem respondeu talvez nem seja
+            # o Eliteens (uma ELITEENS_URL errada, um proxy): `enviado` é final,
+            # então fica pendente, e o teto o leva a `erro`, que aparece.
+            logger.warning(
+                "pré-cadastro do Eliteens %s: HTTP %s sem o id do contrato; fica pendente", protocolo, status,
+            )
+            return Resultado(PENDENTE, f"HTTP {status} sem o id do contrato (confira a ELITEENS_URL)")
+        logger.info("pré-cadastro do Eliteens %s: HTTP %s, id %s", protocolo, status, identificador)
         return Resultado(ENVIADO, id=identificador)
     motivo = _motivo_da_recusa(status, dados)
-    if status >= 500:
+    if status >= 500 or status in (408, 429):
+        # 408 e 429 são passageiros como o 5xx: o Eliteens não recusou o dado.
         logger.warning("pré-cadastro do Eliteens %s: %s; fica pendente para o reenvio", protocolo, motivo)
         return Resultado(PENDENTE, motivo)
     if 300 <= status < 400:

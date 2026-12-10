@@ -15,12 +15,14 @@ O CAMINHO
    navegador mandou à parte). CPF e endereço do jovem nunca entram: o corpo é
    montado campo a campo, e o resto do que vier é ignorado.
 5. Grava `PreCadastroEliteens` e só então tenta o POST (`tentar_enviar`). O
-   mesmo protocolo de novo não grava outra linha nem faz outro POST.
+   mesmo protocolo de novo (o mesmo comprovante) não grava outra linha nem faz
+   outro POST; com OUTRO comprovante é outra venda que sorteou o mesmo número,
+   e a rota responde 409.
 
 A falha do Eliteens não volta à venda: a linha fica `pendente_envio` e o
 `manage.py reenviar_pre_cadastros_eliteens` (o cron) tenta de novo, até o teto
 (`TETO_DE_TENTATIVAS`). Recusa do Eliteens (4xx) vira `erro`, sem reenvio
-sozinho.
+sozinho. Quando o Eliteens o recebe, o corpo é apagado da linha.
 
 NADA do corpo vai ao log: é dado de menor. O log leva o protocolo, a situação e
 o motivo (o status e o código do contrato, e os NOMES dos campos recusados).
@@ -65,6 +67,10 @@ MAX_CONSULTOR = 150
 
 class ComprovanteRecusado(Exception):
     """O comprovante não é desta venda (ou não existe, ou não é deste servidor)."""
+
+
+class OutraVendaComOMesmoNumero(Exception):
+    """O protocolo já tem pré-cadastro, de outra venda (outro comprovante)."""
 
 
 class PreCadastroInvalido(Exception):
@@ -265,23 +271,44 @@ def registrar(corpo, consultor):
         raise PreCadastroInvalido(["pre_cadastro"])
     comprovante = comprovante_da_venda(corpo.get("comprovante"), dados.get("numero_venda"))
 
-    existente = PreCadastroEliteens.objects.filter(protocolo=comprovante.protocolo).first()
+    existente = _gravado(comprovante.protocolo)
     if existente is not None:
-        return existente, False
+        return _a_mesma_venda(existente, comprovante), False
 
     corpo_do_eliteens = montar_corpo(da_tela(dados), comprovante, consultor)
     try:
         # O ponto de salvamento: dois pedidos juntos da mesma venda, o segundo
         # bate no índice único e acha o primeiro.
         with transaction.atomic():
-            pre = PreCadastroEliteens.objects.create(protocolo=comprovante.protocolo, corpo=corpo_do_eliteens)
+            pre = PreCadastroEliteens.objects.create(
+                protocolo=comprovante.protocolo, comprovante=comprovante.pk, corpo=corpo_do_eliteens,
+            )
     except IntegrityError:
-        existente = PreCadastroEliteens.objects.filter(protocolo=comprovante.protocolo).first()
+        existente = _gravado(comprovante.protocolo)
         if existente is None:
             raise
-        return existente, False
+        return _a_mesma_venda(existente, comprovante), False
     tentar_enviar(pre)
     return pre, True
+
+
+def _gravado(protocolo):
+    return PreCadastroEliteens.objects.filter(protocolo=protocolo).first()
+
+
+def _a_mesma_venda(existente, comprovante):
+    """A linha que já existe, se ela é desta venda (o mesmo comprovante: a tela
+    repetindo). Outro comprovante com o mesmo número é OUTRA venda: os cinco
+    dígitos sorteados do protocolo coincidiram. Devolver a linha da primeira
+    calaria o segundo aluno; o 409 faz a tela pedir para avisar a coordenação."""
+    if existente.comprovante != comprovante.pk:
+        logger.error(
+            "pré-cadastro do Eliteens %s: outra venda com o mesmo número (outro comprovante); "
+            "o segundo aluno não foi gravado",
+            existente.protocolo,
+        )
+        raise OutraVendaComOMesmoNumero(existente.protocolo)
+    return existente
 
 
 def tentar_enviar(pre, teto=TETO_DE_TENTATIVAS):
@@ -301,9 +328,10 @@ def tentar_enviar(pre, teto=TETO_DE_TENTATIVAS):
         )
         linha.exclude(situacao=Situacao.ENVIADO).update(ultimo_erro=resultado.motivo, atualizado_em=agora)
     elif resultado.tipo == cliente.ENVIADO:
+        # O corpo sai junto: é dado de menor, e o Eliteens já o tem.
         linha.update(
             situacao=Situacao.ENVIADO, enviado_em=agora, ultimo_erro="", id_no_eliteens=resultado.id,
-            tentativas=F("tentativas") + 1, atualizado_em=agora,
+            tentativas=F("tentativas") + 1, atualizado_em=agora, corpo={},
         )
     else:
         situacao = Situacao.ERRO if resultado.tipo == cliente.ERRO else Situacao.PENDENTE_ENVIO

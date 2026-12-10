@@ -12,7 +12,8 @@ linha fica `pendente_envio`, e o `manage.py reenviar_pre_cadastros_eliteens`
 O `corpo` é o que vai ao Eliteens, já montado: o reenvio manda o mesmo, sem
 remontar. Tem dado de menor (nome, nascimento e e-mail do jovem, e o contato do
 responsável) — nunca CPF nem endereço, que nem entram no corpo. Por isso o Admin
-não o mostra, e nenhum log o leva.
+não o mostra, nenhum log o leva, e ele é APAGADO (`{}`) quando o Eliteens o
+recebe: daí em diante a linha é só o registro do envio.
 """
 from django.db import models
 
@@ -35,7 +36,11 @@ class PreCadastroEliteens(models.Model):
         unique=True,
         help_text="O número da venda (ELT-AAMMDDPRRRRR), o mesmo do comprovante e do n8n.",
     )
-    corpo = models.JSONField("corpo enviado ao Eliteens")
+    # O id do comprovante que trouxe a linha. O número da venda tem só cinco
+    # dígitos sorteados: outra venda com o mesmo número traz outro comprovante,
+    # e a rota responde 409 em vez de devolver o pré-cadastro da primeira.
+    comprovante = models.UUIDField("comprovante da venda")
+    corpo = models.JSONField("corpo enviado ao Eliteens", help_text="Vazio depois de enviado.")
     situacao = models.CharField(
         "situação",
         max_length=20,
