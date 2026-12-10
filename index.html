@@ -7952,8 +7952,8 @@ function App({ motivoAoAbrir }) {
             {/* O pré-cadastro do aluno no Eliteens (TSK-1850): só uma linha
                 discreta quando ele não chegou lá. A venda já foi. */}
             {isEliteens && (s.eltPreCadastro === 'pendente' || s.eltPreCadastro === 'nao_gravado') && (
-              <p data-pre-cadastro={s.eltPreCadastro} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, font: '400 13px/1.5 var(--font-secondary)', color: 'var(--text-muted)', margin: '-16px 0 28px' }}>
-                <span className="ms-icon" style={{ fontSize: 16 }}>schedule</span>
+              <p data-pre-cadastro={s.eltPreCadastro} style={{ textAlign: 'center', font: '400 13px/1.5 var(--font-secondary)', color: 'var(--text-muted)', margin: '-16px auto 28px', maxWidth: 420 }}>
+                <span className="ms-icon" aria-hidden="true" style={{ fontSize: 16, verticalAlign: '-3px', marginRight: 6 }}>schedule</span>
                 {s.eltPreCadastro === 'pendente'
                   ? 'O cadastro no Eliteens será reenviado.'
                   : 'O cadastro no Eliteens não foi registrado: avise a coordenação.'}
