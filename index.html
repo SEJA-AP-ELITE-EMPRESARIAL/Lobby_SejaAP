@@ -653,8 +653,10 @@ function enviadoPor(sessao) {
 // as métricas não contam), nem o POST ao webhook. Devolve um `VendaDeTeste` com
 // o payload que teria saído (com o `enviado_por`, e o comprovante que não foi
 // pedido). Sem a lista (não veio na abertura), ela é buscada aqui; se nem assim
-// vier (o backend fora), a venda segue como sempre — e o comprovante também não
-// sai, e o n8n a manda para conferência.
+// vier, a venda segue para o comprovante: com o backend no ar (a lista falhou
+// sozinha, um 429 ou um 5xx de passagem), ele recusa a venda de teste com 422
+// pelo `valores.cnpj`; com o backend fora, o real sai sem comprovante, e o n8n
+// o manda para conferência (os falsos nem passam no `isCNPJ` sem a lista).
 async function enviaVenda({ url, payload, valores, tokenDeQuemAutoriza, geracao, aoPartir }) {
   if (!cnpjsDeTeste.mapa) await carregaCnpjsDeTeste();
   if (geracao !== sessaoLobby.geracao) throw new SessaoTrocada();
@@ -7922,7 +7924,7 @@ function App({ motivoAoAbrir }) {
               {cnpjDeTesteNaTela && (
                 <div data-aviso-venda-de-teste role="status" style={{ display: 'flex', alignItems: 'flex-start', gap: 10, marginBottom: 18, padding: '12px 14px', borderRadius: 10, font: '500 13px/1.5 var(--font-secondary)', color: 'var(--warning)', background: 'rgba(255,193,7,.1)', border: '1px solid rgba(255,193,7,.35)' }}>
                   <span className="ms-icon" style={{ fontSize: 18, flexShrink: 0 }}>science</span>
-                  <span><strong>Venda de TESTE.</strong> Este CNPJ está na lista de CNPJs de teste: a venda corre a tela inteira, mas nada vai ao n8n (sem contrato, sem Omie, sem cadastro no Conecta). No fim, a tela mostra o que teria saído.</span>
+                  <span><strong>Venda de TESTE.</strong> Este CNPJ está na lista de CNPJs de teste: a venda corre a tela inteira, mas nada da venda vai ao n8n (sem contrato, sem Omie, sem cadastro no Conecta). No fim, a tela mostra o que teria saído.</span>
                 </div>
               )}
               {isApn ? (
@@ -7992,7 +7994,7 @@ function App({ motivoAoAbrir }) {
             </div>
             <h1 style={{ font: '700 30px var(--font-primary)', letterSpacing: '-.02em', margin: '0 0 10px', color: 'var(--text)' }}>Venda de TESTE: nada foi enviado</h1>
             <p style={{ font: '400 15px/1.6 var(--font-secondary)', color: 'var(--text-secondary)', margin: '0 0 24px' }}>
-              O CNPJ <strong style={{ color: 'var(--text)' }}>{maskCNPJ(vendaDeTeste.cnpj)}</strong> está na lista de CNPJs de teste. O Lobby não chamou o n8n — sem contrato, sem Omie, sem cadastro no Conecta — nem pediu o comprovante ao servidor: nada foi gravado, e nada entra nas métricas.
+              O CNPJ <strong style={{ color: 'var(--text)' }}>{maskCNPJ(vendaDeTeste.cnpj)}</strong> está na lista de CNPJs de teste. O Lobby não enviou a venda ao n8n — sem contrato, sem Omie, sem cadastro no Conecta — nem pediu o comprovante ao servidor: nada foi gravado, e nada entra nas métricas.
             </p>
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, padding: '12px 20px', borderRadius: 12, background: 'var(--surface-elevated)', border: '1px solid var(--border-light)', marginBottom: 28 }}>
               <span style={{ font: '400 12px var(--font-primary)', letterSpacing: '.06em', textTransform: 'uppercase', color: 'var(--text-muted)' }}>{isCasais || isEliteens ? 'Número do contrato' : 'Protocolo'}</span>
