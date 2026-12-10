@@ -474,17 +474,37 @@ na lista do comprovante), sem preço de tabela. Formulário próprio, no molde d
 Casais — Produto → Contratante → Participante → Turma → Pagamento → Resumo. O
 "Continuar" com algo faltando não avança: a etapa lista o que falta.
 
-- **Contratante:** o responsável, sempre pessoa física — nome, nacionalidade
-  (abre "brasileira"), estado civil (a lista da tela: `ESTADOS_CIVIS`),
-  profissão, RG, CPF, e-mail, telefone e endereço completo, com a busca do CEP.
+- **Contratante:** empresa ou pessoa física (desde a TSK-1848), no seletor do
+  Casais e com o mesmo padrão: abre em **Empresa**.
+  - *Pessoa física* — o responsável pelo jovem: nome, nacionalidade (abre
+    "brasileira"), estado civil (a lista da tela: `ESTADOS_CIVIS`), profissão,
+    RG, CPF, e-mail, telefone e endereço completo, com a busca do CEP.
+  - *Empresa* — CNPJ com o **Validar CNPJ** (a mesma consulta do n8n do Elite e
+    do Casais, que preenche a razão social e o endereço), razão social, e-mail,
+    telefone e endereço. Nacionalidade, estado civil, profissão e RG não
+    aparecem. **Não há conferência do Elite no Conecta** (a do Casais): o
+    Eliteens não pergunta nada ao Conecta. CNPJ, razão social e endereço são os
+    campos do Elite, do DH e do Casais.
 - **Participante:** o jovem — nome, nacionalidade (abre "brasileira"), data de
   nascimento (a tela mostra a idade; não pode ser depois de hoje), RG
-  (opcional), CPF (não pode ser o do contratante), e-mail e telefone. A caixa
-  "Mesmo endereço do contratante" abre marcada; desmarcada, pede o endereço dele,
-  com a mesma busca do CEP. E a autorização de uso de imagem no Instagram, que
-  abre desmarcada ("não").
-- **Turma:** código e data de início, digitados pelo consultor. Não há cadastro
-  de turmas; o código vai em maiúsculas.
+  (opcional), CPF (na PF, não pode ser o do contratante), e-mail e telefone. A
+  caixa "Mesmo endereço do contratante" abre marcada; desmarcada, pede o
+  endereço dele, com a mesma busca do CEP. E a autorização de uso de imagem no
+  Instagram, que abre desmarcada ("não"). Com a **empresa** contratando, a etapa
+  pede também o **responsável pelo jovem** — nome, WhatsApp (celular com DDD:
+  11 dígitos, com o 9) e e-mail, obrigatórios —, porque o Eliteens exige um
+  responsável com WhatsApp e e-mail; na pessoa física, o responsável é o
+  contratante (TSK-1848).
+- **Turma** (TSK-1848): o **código é automático e travado**, `ELT-AAAA-MM`, com
+  o ano e o mês da **data da venda** no fuso de Brasília (venda em 10/12/2026 →
+  `ELT-2026-12`; `codigoDaTurmaEliteens`). A tela o mostra só para leitura; o
+  consultor digita a data de início e escolhe a **origem** do aluno (*Elite
+  Pro* ou *Externo*: o Evo e o Gestão têm a vaga inclusa e não passam pela
+  venda) e a **modalidade** (*completa*, *online* ou *presencial*), as três
+  obrigatórias e no Resumo. Origem e modalidade **não vão ao n8n**: são do
+  pré-cadastro do aluno no Eliteens (abaixo). Se o mês virar com o Resumo
+  aberto, o *Finalizar* para e mostra a turma nova, como já fazia com o número
+  do contrato quando o dia vira.
 - **Pagamento:** o valor total é **livre** — o consultor digita, sem tabela, sem
   gerente e sem autorização (nem no catálogo, nem no Admin Lobby). Pix à vista,
   boleto à vista, boleto parcelado (2 a 12×) ou cartão (1 a 12×; o 1× é à
@@ -501,16 +521,29 @@ Casais — Produto → Contratante → Participante → Turma → Pagamento → 
   a parcela que não é o total ÷ parcelas (tolerância de R$ 0,01). O Conecta não é
   perguntado. O `/api/venda/validar` refaz essas contas (`valores_invalidos`) e,
   na venda que passa, devolve o bloco assinado (ver *Integrações*).
+  O contratante (PF ou PJ) também não entra: o comprovante aceita a empresa sem
+  mudança no backend.
 - **O webhook está vazio** (`ELITEENS_SEND_WEBHOOK_URL`, nesta entrega): o fluxo
   abre e preenche, mas o *Finalizar* fica desabilitado no Resumo com o aviso
   "Envio do Eliteens ainda não configurado.". Para ligar, ver o RUNBOOK,
   *Eliteens*.
-- **Testes:** `tests/front/eliteens.test.mjs` (o payload chave a chave; roda no
-  CI), `backend/apps/vendas/tests_comprovante_eliteens.py`,
+- **O pré-cadastro do aluno no Eliteens** (TSK-1848) está montado, mas **ainda
+  não é enviado**: `preCadastroDoEliteens(d, protocolo)` no `index.html` devolve
+  `{nome, nascimento, email}` do jovem (sem CPF e sem endereço), `responsavel:
+  {nome, whatsapp, email}` (na PF, o contratante; na PJ, o informado na etapa
+  Participante), `empresa: {cnpj, nome}` (na PJ; `null` na PF), `origem` (`pro`
+  ou `externo`), `modalidade` (`completa`, `online` ou `presencial`), `inicio`
+  (a data de início), `turma` (o código) e `numero_venda` (o protocolo).
+  WhatsApp e CNPJ só com dígitos. O envio é outro card, e será pelo servidor do
+  Lobby: o navegador nunca fala com o Eliteens.
+- **Testes:** `tests/front/eliteens.test.mjs` (o payload chave a chave, PF e PJ,
+  o código da turma e o pré-cadastro; roda no CI),
+  `backend/apps/vendas/tests_comprovante_eliteens.py`,
   `backend/apps/catalogo/tests_eliteens.py` e o e2e
-  `tests/e2e/rodar-e2e.sh eliteens.spec.mjs` (prints 31 a 40 em
-  `tests/e2e/prints/`; o POST ao n8n ele confere com uma URL de teste posta só
-  no navegador do teste).
+  `tests/e2e/rodar-e2e.sh eliteens.spec.mjs` (o relógio do navegador parado em
+  10/12/2026; prints 31 a 47 em `tests/e2e/prints/`, PF e PJ, computador e
+  celular; o POST ao n8n ele confere com uma URL de teste posta só no navegador
+  do teste).
 
 ### Participante de evento no passo Empresa: o QR do crachá ou o código (TSK-1763)
 
@@ -757,16 +790,18 @@ pré-contrato (constantes no topo do `<script>` em `index.html`):
 
   ```json
   {
-    "id_venda": "ELT-261209312345",
-    "numero_contrato": "ELT-261209312345",
+    "id_venda": "ELT-261210312345",
+    "numero_contrato": "ELT-261210312345",
     "produto": "ELITEENS",
     "contratante": {
+      "tipo_pessoa": "PF",
       "nome": "Renata Fagundes Albuquerque",
       "nacionalidade": "brasileira",
       "estado_civil": "casado(a)",
       "profissao": "Arquiteta",
       "rg": "4.123.456",
       "cpf": "70693198869",
+      "cnpj": null,
       "email": "renata.albuquerque@exemplo.invalid",
       "telefone": "48998761234",
       "endereco": { "logradouro": "Rua das Acácias", "numero": "210", "complemento": "Apto 302",
@@ -781,9 +816,10 @@ pré-contrato (constantes no topo do `<script>` em `index.html`):
       "email": "caio.albuquerque@exemplo.invalid",
       "telefone": "48991234567",
       "mesmo_endereco_contratante": true,
-      "endereco": null
+      "endereco": null,
+      "responsavel": null
     },
-    "turma": { "codigo": "ELT-2027-01", "data_inicio": "2027-02-01" },
+    "turma": { "codigo": "ELT-2026-12", "data_inicio": "2027-02-01" },
     "pagamento": {
       "modalidade": "parcelada",
       "forma": "boleto",
@@ -797,7 +833,7 @@ pré-contrato (constantes no topo do `<script>` em `index.html`):
     "comprovante": "<uuid>.<hmac>",
     "comprovante_valores": { "fluxo": "eliteens", "categoria_id": "produtos", "produto_id": "eliteens",
                              "negociado": false, "valor_total": 6564, "valor_mensal": null, "entrada": 6564,
-                             "cronograma": [], "protocolo": "ELT-261209312345",
+                             "cronograma": [], "protocolo": "ELT-261210312345",
                              "eliteens": { "modalidade": "parcelada", "forma": "boleto",
                                            "qtd_parcelas": 12, "valor_parcela": 547 } },
     "comprovante_erro": null,
@@ -805,14 +841,41 @@ pré-contrato (constantes no topo do `<script>` em `index.html`):
   }
   ```
 
+  Com a **empresa** contratando (TSK-1848), mudam só o `contratante` e o
+  `participante.responsavel`; o resto é igual:
+
+  ```json
+  {
+    "contratante": {
+      "tipo_pessoa": "PJ",
+      "nome": "Oficina Lume Educação Ltda",
+      "nacionalidade": null,
+      "estado_civil": null,
+      "profissao": null,
+      "rg": null,
+      "cpf": null,
+      "cnpj": "46821357000131",
+      "email": "financeiro@oficinalume.exemplo.invalid",
+      "telefone": "4832221100",
+      "endereco": { "logradouro": "Rua Felipe Schmidt", "numero": "515", "complemento": "Sala 702",
+                    "bairro": "Centro", "cidade": "Florianópolis", "uf": "SC", "cep": "88010001" }
+    },
+    "participante": {
+      "…": "os mesmos campos do jovem, como na PF",
+      "responsavel": { "nome": "Marcos Fagundes Albuquerque", "telefone": "48991237654",
+                       "email": "marcos.albuquerque@exemplo.invalid" }
+    }
+  }
+  ```
+
   - `id_venda` e `numero_contrato`: o mesmo valor, o protocolo `ELT-AAMMDDPRRRRR` (o dígito `P` é a forma: Pix 0, cartão 1, boleto 3). É o número do contrato que a tela mostra no Resumo e no sucesso. O `numero_contrato` é a única chave a mais do JSON combinado, como no Casais.
   - `produto`: sempre `"ELITEENS"` (código fixo; o nome do catálogo pode ser reescrito pela diretoria).
-  - `contratante`: sempre pessoa física. `estado_civil` é um de `solteiro(a)`, `casado(a)`, `união estável`, `divorciado(a)`, `separado(a)` e `viúvo(a)`; o `rg` vai como digitado. O endereço tem a forma do Casais.
-  - `participante`: `data_nascimento` em `AAAA-MM-DD`; `rg` é `null` quando não foi informado; o `cpf` nunca é o do contratante. Com `mesmo_endereco_contratante: true`, `endereco` é `null` (o endereço é o do contratante); com `false`, o endereço completo dele, na mesma forma.
-  - `turma`: `codigo` (em maiúsculas, como o consultor digitou) e `data_inicio` (`AAAA-MM-DD`).
+  - `contratante` (desde a TSK-1848, pessoa física ou empresa): `tipo_pessoa` é `"PF"` ou `"PJ"`. Na **PF**, tudo como antes — `estado_civil` é um de `solteiro(a)`, `casado(a)`, `união estável`, `divorciado(a)`, `separado(a)` e `viúvo(a)`; o `rg` vai como digitado — e `cnpj: null`. Na **PJ**, `nome` é a razão social, `cnpj` vai só com os 14 dígitos, e `cpf`, `rg`, `nacionalidade`, `estado_civil` e `profissao` vão `null`; `email`, `telefone` e `endereco` são os da empresa. O endereço tem a forma do Casais nos dois. Nenhuma chave saiu nem mudou de nome: as duas novas são `tipo_pessoa` e `cnpj`.
+  - `participante`: `data_nascimento` em `AAAA-MM-DD`; `rg` é `null` quando não foi informado; na PF, o `cpf` nunca é o do contratante. Com `mesmo_endereco_contratante: true`, `endereco` é `null` (o endereço é o do contratante — na PJ, o da empresa); com `false`, o endereço completo dele, na mesma forma. `responsavel` (TSK-1848) é o responsável pelo jovem: `{nome, telefone, email}` na PJ (o `telefone` é o WhatsApp, um celular, só com dígitos), `null` na PF (o responsável é o contratante).
+  - `turma`: `codigo` é automático, `ELT-AAAA-MM`, com o ano e o mês da data da venda no fuso de Brasília (TSK-1848; antes era digitado), e `data_inicio` (`AAAA-MM-DD`). A origem e a modalidade do aluno, escolhidas na mesma etapa, **não vão ao n8n**: são do pré-cadastro do Eliteens.
   - `pagamento`: `modalidade` `a_vista` ou `parcelada`; `forma` `pix`, `boleto` ou `cartao` (o Pix é só à vista; o boleto, à vista ou de 2 a 12; o cartão, de 1 a 12, e o 1× é `a_vista`). `qtd_parcelas` é 1 à vista, e aí `valor_parcela` é o próprio `valor_total`. Parcelado, `valor_parcela` é o total ÷ parcelas no centavo: quando a divisão não é exata, `valor_parcela × qtd_parcelas` difere do total em centavos (R$ 1.000,00 em 3× = 3 de R$ 333,33) — o JSON combinado não tem onde pôr a diferença, e quem fatura decide em qual parcela ela fica. `dia_vencimento` é o dia escolhido (1 a 28) no parcelado e o dia do `primeiro_vencimento` à vista. Valores em número (reais, com centavos), datas em `AAAA-MM-DD`.
   - `autorizacao_instagram`: `true` só com a caixa marcada (abre desmarcada).
-  - **CPF, telefone e CEP vão só com os dígitos** (o JSON combinado pede assim; no Casais e no DH - Avaliação eles vão mascarados). A mais, as três chaves do comprovante e o `enviado_por`.
+  - **CPF, CNPJ, telefone e CEP vão só com os dígitos** (o JSON combinado pede assim; no Casais e no DH - Avaliação eles vão mascarados). A mais, as três chaves do comprovante e o `enviado_por`. O `comprovante_valores` é o mesmo na PF e na PJ: o contratante não é assinado.
   - **Quem construir o fluxo no n8n:** valide pelo `/api/venda/validar`. No Eliteens o `valido: true` devolve o que foi assinado — `valor_total` (texto, `"6564.00"`) e o bloco `eliteens` (`modalidade`, `forma`, `qtd_parcelas`, `valor_parcela` em texto) —, e o `pagamento` do topo **tem de** bater com ele, senão **bloqueie**: o topo é montado no navegador. Ver [`deploy/N8N-VALIDACAO.md`](deploy/N8N-VALIDACAO.md).
 - **Formulário DH** — `POST https://n8n.sejaap.com.br/webhook/lobby-dh` → payload do Recrutamento e Seleção: `contratante` (empresa, representante, endereço, e-mail) e `quadro_comercial`, uma entrada por vaga (`cargo`, `quantidade`, `salario_referencia`, `adiantamento`, `adiantamento_calculado`, `adiantamento_negociado`, `data_pagamento`, `tipo_pagamento`), mais `totais` (com `percentual_adiantamento`), `autorizado_por` e o `comprovante`. O adiantamento é **50% do salário de referência**, calculado pelo formulário e travado — só a autorização de um gerente/diretoria (Conecta ID) libera a edição, e ela vale só para aquela venda.
   - `protocolo` — código da venda gerado no cliente e exibido como **Protocolo** na tela de sucesso. Formato `SSS-YYMMDDPRRRRR`: `SSS` = sigla de 3 letras do produto (`PRO`/`GES`/`EVO`…), `YYMMDD` = data da venda, `P` = dígito da forma de pagamento da entrada (Pix=0, cartão crédito=1, cartão débito=2, boleto=3, permuta=4, link=5, recorrência=6), `RRRRR` = 5 dígitos aleatórios. Ex.: `PRO-260701005821`.

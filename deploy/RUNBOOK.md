@@ -461,6 +461,36 @@ apaga também o que alguém tenha criado à mão com o mesmo identificador e o f
 de volta, com a migration aplicada, deixa o produto na lista sem abrir: volte os
 dois.
 
+#### Turma automática, origem e modalidade, contratante PF ou PJ (TSK-1848)
+
+O código da turma passou a ser automático (`ELT-AAAA-MM`, o mês da venda em
+Brasília) e travado; a etapa Turma pede a origem (Elite Pro ou Externo) e a
+modalidade (completa, online ou presencial), que **não** vão ao n8n; o
+contratante pode ser empresa (o seletor e o *Validar CNPJ* do Casais, sem a
+conferência do Elite no Conecta) e, na empresa, a etapa Participante pede o
+responsável pelo jovem (nome, WhatsApp e e-mail). Ver o README, *Eliteens*.
+
+**O deploy** é o roteiro [Só o front](#só-o-front) (o `index.html`): **sem migration**, sem
+variável nova, e o backend não muda (o comprovante assina só o dinheiro e
+nunca olhou o contratante, então aceita a empresa como está). O
+`ELITEENS_SEND_WEBHOOK_URL` continua **vazio**: o *Finalizar* segue travado no
+Resumo, e nenhuma venda sai. Confira depois de publicar, em Produtos →
+Eliteens: a etapa Contratante abre em *Empresa*, e a etapa Turma mostra o
+código do mês corrente (`ELT-AAAA-MM`) sem campo para digitá-lo.
+
+**Para quem for ligar o envio** (o passo *Ligar o envio* acima): o JSON do
+n8n ganhou `contratante.tipo_pessoa`, `contratante.cnpj` e
+`participante.responsavel`, e na PJ `cpf`, `rg`, `nacionalidade`,
+`estado_civil` e `profissao` vão `null` (o README, *Integrações*, "Venda
+Eliteens", tem os dois exemplos). O fluxo do n8n tem de aceitar os dois tipos
+antes da URL entrar no `index.html`.
+
+**O pré-cadastro do aluno no Eliteens** (`preCadastroDoEliteens`) está montado
+mas não é enviado: o envio é outro card, pelo servidor do Lobby.
+
+**Caminho de volta:** a imagem anterior do front (o código da turma volta a
+ser digitado, e o contratante volta a ser só PF). Nada no banco para desfazer.
+
 ### Redis do Lobby (TSK-1068)
 
 O compose tem um serviço `redis` (container `lobby-redis`): `redis:7-alpine`, com

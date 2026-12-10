@@ -345,8 +345,13 @@ quem.
 O Eliteens ainda **não tem webhook**: o `ELITEENS_SEND_WEBHOOK_URL` do
 `index.html` está vazio nesta entrega, e o *Finalizar* fica travado no Resumo.
 Quem construir o fluxo: o JSON, chave a chave, está no README (*Integrações*,
-"Venda Eliteens"); ligar o envio é o RUNBOOK, *Eliteens*. O fluxo valida como
-descrito acima, com o mesmo nó "Validar venda" e o mesmo Switch, e mais isto:
+"Venda Eliteens"); ligar o envio é o RUNBOOK, *Eliteens*. Desde a TSK-1848 o
+contratante é pessoa física ou empresa (`contratante.tipo_pessoa`, `"PF"` ou
+`"PJ"`; na PJ o `cnpj` vem preenchido, o CPF, o RG e os dados civis vêm `null`,
+e o `participante.responsavel` traz o responsável pelo jovem): o fluxo tem de
+aceitar os dois. O contratante não é assinado, e o comprovante é o mesmo nos
+dois. O fluxo valida como descrito acima, com o mesmo nó "Validar venda" e o
+mesmo Switch, e mais isto:
 
 1. **O que o Lobby assina** é o dinheiro, em `comprovante_valores`: o
    `valor_total` e o bloco `eliteens` — `modalidade`, `forma`, `qtd_parcelas` e
