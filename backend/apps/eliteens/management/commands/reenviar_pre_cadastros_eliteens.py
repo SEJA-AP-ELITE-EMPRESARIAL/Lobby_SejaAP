@@ -1,0 +1,104 @@
+"""
+Reenvia ao Eliteens os pré-cadastros que ficaram pendentes (TSK-1850).
+
+    python manage.py reenviar_pre_cadastros_eliteens                  # os pendentes
+    python manage.py reenviar_pre_cadastros_eliteens --incluir-erros  # e os `erro`
+    python manage.py reenviar_pre_cadastros_eliteens --listar         # só mostra
+
+Roda pelo cron do host (a linha está no RUNBOOK): uma passada, e sai. Tenta os
+`pendente_envio` abaixo do teto de tentativas (`--teto`, padrão
+`TETO_DE_TENTATIVAS`), do mais antigo ao mais novo; o que chega ao teto vira
+`erro`. A linha criada há menos de `ESPERA_DO_REENVIO` fica para a próxima: a
+rota pode estar tentando agora.
+
+`--incluir-erros` é para DEPOIS de corrigir o que fez o Eliteens recusar (a
+chave trocada que deu 401, por exemplo): os `erro` ganham uma tentativa cada.
+Não vai no cron: um 400 de validação continuaria 400.
+
+Sem `ELITEENS_URL` ou `ELITEENS_INTEGRACAO_CHAVE` no ambiente, não tenta nada,
+avisa e sai com 0: o pendente espera a configuração.
+
+A saída mostra o protocolo, a situação, as tentativas e o motivo — nunca o
+corpo (é dado de menor).
+"""
+import logging
+
+from django.core.management.base import BaseCommand, CommandError
+from django.db.models import Count
+from django.utils import timezone
+
+from apps.eliteens import cliente, servicos
+from apps.eliteens.models import PreCadastroEliteens
+
+logger = logging.getLogger("apps.eliteens.reenvio")
+
+Situacao = PreCadastroEliteens.Situacao
+
+
+class Command(BaseCommand):
+    help = "Reenvia ao Eliteens os pré-cadastros pendentes de envio (e, com --incluir-erros, os com erro)."
+
+    def add_arguments(self, parser):
+        parser.add_argument(
+            "--incluir-erros",
+            action="store_true",
+            help="Também os `erro` (uma tentativa cada), depois de corrigir a configuração.",
+        )
+        parser.add_argument(
+            "--teto",
+            type=int,
+            default=servicos.TETO_DE_TENTATIVAS,
+            help=f"Tentativas de um pendente antes de virar erro (padrão {servicos.TETO_DE_TENTATIVAS}).",
+        )
+        parser.add_argument(
+            "--listar",
+            action="store_true",
+            help="Só lista os pendentes de envio e os com erro, sem enviar nada.",
+        )
+
+    def handle(self, *args, incluir_erros=False, teto=servicos.TETO_DE_TENTATIVAS, listar=False, **opcoes):
+        if teto < 1:
+            raise CommandError("--teto precisa ser pelo menos 1.")
+        if listar:
+            self.listar()
+            return
+
+        if cliente.configuracao() is None:
+            pendentes = PreCadastroEliteens.objects.filter(situacao=Situacao.PENDENTE_ENVIO).count()
+            aviso = (
+                "Integração com o Eliteens sem ELITEENS_URL ou ELITEENS_INTEGRACAO_CHAVE (ou a URL não é https): "
+                f"nada foi reenviado; {pendentes} pendente(s) de envio esperando."
+            )
+            logger.warning(aviso)
+            self.stderr.write(aviso)
+            return
+
+        contagem = {Situacao.ENVIADO: 0, Situacao.PENDENTE_ENVIO: 0, Situacao.ERRO: 0}
+        for pre in servicos.fila_do_reenvio(incluir_erros=incluir_erros, teto=teto).iterator():
+            servicos.tentar_enviar(pre, teto=teto)
+            contagem[pre.situacao] += 1
+            self.stdout.write(f"{pre.protocolo}: {pre.situacao} ({pre.tentativas} tentativa(s)) {pre.ultimo_erro}".rstrip())
+        resumo = (
+            f"Reenvio do Eliteens: {contagem[Situacao.ENVIADO]} enviado(s), "
+            f"{contagem[Situacao.PENDENTE_ENVIO]} ainda pendente(s), {contagem[Situacao.ERRO]} com erro."
+        )
+        logger.info(resumo)
+        self.stdout.write(resumo)
+
+    def listar(self):
+        linhas = (
+            PreCadastroEliteens.objects.exclude(situacao=Situacao.ENVIADO)
+            .order_by("situacao", "criado_em")
+            .values_list("protocolo", "situacao", "tentativas", "criado_em", "ultimo_erro")
+        )
+        for protocolo, situacao, tentativas, criado_em, ultimo_erro in linhas:
+            self.stdout.write(
+                f"{protocolo}  {situacao}  {tentativas} tentativa(s)  criado em {timezone.localtime(criado_em):%d/%m/%Y %H:%M}  {ultimo_erro}".rstrip()
+            )
+        por_situacao = dict(
+            PreCadastroEliteens.objects.values_list("situacao").annotate(n=Count("pk")).values_list("situacao", "n")
+        )
+        self.stdout.write(
+            f"{por_situacao.get(Situacao.PENDENTE_ENVIO, 0)} pendente(s) de envio, "
+            f"{por_situacao.get(Situacao.ERRO, 0)} com erro, {por_situacao.get(Situacao.ENVIADO, 0)} enviado(s)."
+        )
