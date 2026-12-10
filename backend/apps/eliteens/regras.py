@@ -1,8 +1,9 @@
 """
 O Eliteens (TSK-1840, 09/12/2026): o que o pagamento tem de respeitar.
 
-O responsável (pessoa física) contrata, o jovem participa, numa turma que o
-consultor digita. Decisões do dono no mesmo dia:
+O responsável (pessoa física) ou, desde a TSK-1848, uma empresa contrata, e o
+jovem participa, numa turma do mês da venda. Quem contrata não entra no
+comprovante: aqui só o dinheiro. Decisões do dono de 09/12/2026:
 
 - o VALOR TOTAL é LIVRE: o consultor digita, sem tabela e sem gerente — o
   caminho da APN. Não está no catálogo nem no Admin Lobby, e o Conecta não é
