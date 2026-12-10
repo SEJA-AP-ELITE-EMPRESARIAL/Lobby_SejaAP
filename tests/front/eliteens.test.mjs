@@ -8,15 +8,20 @@
 //
 // - o payload do n8n, chave a chave: é o contrato passado pelo time do n8n
 //   (`rg: null`, `endereco: null`, `mesmo_endereco_contratante: true`,
-//   `produto: "ELITEENS"`, `id_venda` ELT-…), com CPF, telefone e CEP só com
-//   dígitos e datas AAAA-MM-DD;
+//   `produto: "ELITEENS"`, `id_venda` ELT-…), com CPF, CNPJ, telefone e CEP só
+//   com dígitos e datas AAAA-MM-DD; desde a TSK-1848, o contratante pessoa
+//   física ou empresa (`tipo_pessoa`, `cnpj`, `participante.responsavel`) e o
+//   código da turma automático (ELT-AAAA-MM, o mês da venda em Brasília);
+// - o pré-cadastro do aluno no Eliteens (`preCadastroDoEliteens`, TSK-1848, ainda
+//   sem envio): origem, modalidade e o responsável, sem CPF nem endereço do jovem;
 // - o pagamento: as quatro formas, a modalidade, as parcelas (1 a 12) e a
 //   parcela (total ÷ parcelas no centavo, o `round2` do Casais);
 // - o que falta em cada etapa (o "Continuar" com algo faltando não avança);
 // - o que o servidor assina, e o número do contrato (ELT-AAMMDDPRRRRR);
 // - o Finalizar travado: a URL do webhook está vazia nesta entrega.
 //
-// Pessoas, CPFs e e-mails são inventados (domínio exemplo.invalid).
+// Pessoas, CPFs, CNPJs e e-mails são inventados (dígitos válidos, domínio
+// exemplo.invalid).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -36,7 +41,8 @@ const lobby = new Function(
   + ' modalidadeDoEliteens, valorDaParcelaEliteens, valorTotalDoEliteens, diaDoVencimentoEliteens, isDataISO,'
   + ' nascimentoValido, idadeEm, faltasDoContratanteEliteens, faltasDoParticipanteEliteens, faltasDaTurmaEliteens,'
   + ' faltasDoPagamentoEliteens, numeroDoContratoEliteens, payloadDoEliteens, valoresDoEliteens, getCat, stepsDoFluxo,'
-  + ' fluxoDaVenda, comPrimeiroVencimentoEliteens };',
+  + ' fluxoDaVenda, comPrimeiroVencimentoEliteens, codigoDaTurmaEliteens, preCadastroDoEliteens,'
+  + ' faltasDoResponsavelEliteens, isCelularEliteens, ORIGENS_ELITEENS, MODALIDADES_ELITEENS };',
 )(
   async () => { throw new Error('o Eliteens não chama o backend daqui'); },
   () => false,
@@ -44,15 +50,22 @@ const lobby = new Function(
 );
 
 const HOJE = '2026-12-09';
+// O instante da venda dos testes: 10/12/2026, meio-dia em Brasília (TSK-1848).
+const VENDA_EM = new Date('2026-12-10T12:00:00-03:00');
 const RESPONSAVEL = { nome: 'Renata Fagundes Albuquerque', cpf: '706.931.988-69' };
 const JOVEM = { nome: 'Caio Fagundes Albuquerque', cpf: '836.507.908-90' };
+// A empresa contratante e o responsável pelo jovem, na PJ (TSK-1848).
+const EMPRESA = { razao: 'Quintal Azul Comércio de Plantas Ltda', cnpj: '22.122.190/0001-52' };
+const RESPONSAVEL_NA_PJ = { nome: 'Marcos Fagundes Albuquerque', whatsapp: '(48) 99123-4567', email: 'marcos.albuquerque@exemplo.invalid' };
 
 // Uma venda preenchida, como o estado `s` do App: o exemplo do "Como confirmo" 3
-// (15 anos, sem RG, mesmo endereço, ELT-2027-01 em 01/02/2027, boleto 12× de
-// R$ 6.564,00 com dia 10).
+// da TSK-1840 (15 anos, sem RG, mesmo endereço, início em 01/02/2027, boleto 12×
+// de R$ 6.564,00 com dia 10), com o contratante pessoa física, origem Elite Pro
+// e modalidade completa.
 function venda(mudancas = {}) {
   return {
     ...lobby.vendaEliteensEmBranco(),
+    eltTipoPessoa: 'PF',
     eltNome: RESPONSAVEL.nome, eltEstadoCivil: 'casado(a)', eltProfissao: 'Engenheira civil',
     eltRg: '12.345.678-9', eltCpf: RESPONSAVEL.cpf, eltEmail: 'renata.albuquerque@exemplo.invalid',
     eltTelefone: '(48) 99876-1234',
@@ -60,20 +73,38 @@ function venda(mudancas = {}) {
     bairro: 'Centro', cidade: 'Florianópolis', estado: 'SC',
     eltParNome: JOVEM.nome, eltParNascimento: '2011-03-15', eltParCpf: JOVEM.cpf,
     eltParEmail: 'caio.albuquerque@exemplo.invalid', eltParTelefone: '(48) 98765-4321',
-    eltTurmaCodigo: 'ELT-2027-01', eltTurmaInicio: '2027-02-01',
+    eltTurmaInicio: '2027-02-01', eltOrigem: 'pro', eltModalidade: 'completa',
     eltValor: 6564, eltForma: 'boleto_parcelado', eltParcelas: 12, eltDiaVencimento: '10',
     eltPrimeiroVencimento: '2027-02-10',
     ...mudancas,
   };
 }
+// A mesma venda com a empresa contratando: CNPJ e razão social (os campos do
+// Elite e do Casais), o e-mail e o telefone da empresa e o responsável pelo
+// jovem. O que só a pessoa física tem continua no estado (a venda era PF antes)
+// e não pode ir a lugar nenhum.
+function vendaPj(mudancas = {}) {
+  return venda({
+    eltTipoPessoa: 'PJ',
+    cnpj: EMPRESA.cnpj, razaoSocial: EMPRESA.razao,
+    eltEmail: 'financeiro@quintalazul.exemplo.invalid', eltTelefone: '(48) 3222-1100',
+    eltRespNome: RESPONSAVEL_NA_PJ.nome, eltRespWhatsapp: RESPONSAVEL_NA_PJ.whatsapp, eltRespEmail: RESPONSAVEL_NA_PJ.email,
+    ...mudancas,
+  });
+}
 
-test('a venda em branco: nacionalidades "brasileira", mesmo endereço marcado e Instagram não', () => {
+test('a venda em branco: empresa, nacionalidades "brasileira", mesmo endereço marcado e Instagram não', () => {
   const d = lobby.vendaEliteensEmBranco();
+  // Abre na empresa, o padrão do Casais (TSK-1848).
+  assert.equal(d.eltTipoPessoa, 'PJ');
   assert.equal(d.eltNacionalidade, 'brasileira');
   assert.equal(d.eltParNacionalidade, 'brasileira');
   assert.equal(d.eltParMesmoEndereco, true);
   assert.equal(d.eltInstagram, false);
   assert.ok(Number.isNaN(d.eltValor), 'o valor total abre em branco: é do consultor');
+  // Origem e modalidade abrem sem escolha; o código da turma nem mora no estado.
+  assert.deepEqual([d.eltOrigem, d.eltModalidade], ['', '']);
+  assert.ok(!('eltTurmaCodigo' in d), 'o código da turma é derivado da data, não digitado');
 });
 
 test('as etapas: Produto, Contratante, Participante, Turma, Pagamento, Resumo', () => {
@@ -86,19 +117,21 @@ test('as etapas: Produto, Contratante, Participante, Turma, Pagamento, Resumo', 
     ['Produto', 'Contratante', 'Participante', 'Turma', 'Pagamento', 'Resumo']);
 });
 
-test('o payload do n8n é o contrato, chave a chave (o exemplo do time do n8n)', () => {
-  const payload = lobby.payloadDoEliteens(venda(), 'ELT-261209312345');
+test('o payload do n8n é o contrato, chave a chave (o exemplo do time do n8n, contratante PF)', () => {
+  const payload = lobby.payloadDoEliteens(venda(), 'ELT-261210312345', VENDA_EM);
   assert.deepEqual(payload, {
-    id_venda: 'ELT-261209312345',
-    numero_contrato: 'ELT-261209312345',
+    id_venda: 'ELT-261210312345',
+    numero_contrato: 'ELT-261210312345',
     produto: 'ELITEENS',
     contratante: {
+      tipo_pessoa: 'PF',
       nome: RESPONSAVEL.nome,
       nacionalidade: 'brasileira',
       estado_civil: 'casado(a)',
       profissao: 'Engenheira civil',
       rg: '12.345.678-9',
       cpf: '70693198869',
+      cnpj: null,
       email: 'renata.albuquerque@exemplo.invalid',
       telefone: '48998761234',
       endereco: {
@@ -116,8 +149,9 @@ test('o payload do n8n é o contrato, chave a chave (o exemplo do time do n8n)',
       telefone: '48987654321',
       mesmo_endereco_contratante: true,
       endereco: null,
+      responsavel: null,
     },
-    turma: { codigo: 'ELT-2027-01', data_inicio: '2027-02-01' },
+    turma: { codigo: 'ELT-2026-12', data_inicio: '2027-02-01' },
     pagamento: {
       modalidade: 'parcelada', forma: 'boleto', dia_vencimento: 10, primeiro_vencimento: '2027-02-10',
       valor_total: 6564, qtd_parcelas: 12, valor_parcela: 547,
@@ -125,16 +159,17 @@ test('o payload do n8n é o contrato, chave a chave (o exemplo do time do n8n)',
     autorizacao_instagram: false,
   });
   // As chaves do contrato, na ordem dele; a mais, só o `numero_contrato` de todo
-  // envio do Lobby (o comprovante e o `enviado_por` entram no envio).
+  // envio do Lobby (o comprovante e o `enviado_por` entram no envio). Origem e
+  // modalidade do aluno não vão ao n8n (TSK-1848): são do pré-cadastro.
   assert.deepEqual(Object.keys(payload), [
     'id_venda', 'numero_contrato', 'produto', 'contratante', 'participante', 'turma', 'pagamento', 'autorizacao_instagram',
   ]);
   assert.deepEqual(Object.keys(payload.contratante),
-    ['nome', 'nacionalidade', 'estado_civil', 'profissao', 'rg', 'cpf', 'email', 'telefone', 'endereco']);
+    ['tipo_pessoa', 'nome', 'nacionalidade', 'estado_civil', 'profissao', 'rg', 'cpf', 'cnpj', 'email', 'telefone', 'endereco']);
   assert.deepEqual(Object.keys(payload.contratante.endereco),
     ['logradouro', 'numero', 'complemento', 'bairro', 'cidade', 'uf', 'cep']);
   assert.deepEqual(Object.keys(payload.participante),
-    ['nome', 'nacionalidade', 'data_nascimento', 'rg', 'cpf', 'email', 'telefone', 'mesmo_endereco_contratante', 'endereco']);
+    ['nome', 'nacionalidade', 'data_nascimento', 'rg', 'cpf', 'email', 'telefone', 'mesmo_endereco_contratante', 'endereco', 'responsavel']);
   assert.deepEqual(Object.keys(payload.turma), ['codigo', 'data_inicio']);
   assert.deepEqual(Object.keys(payload.pagamento),
     ['modalidade', 'forma', 'dia_vencimento', 'primeiro_vencimento', 'valor_total', 'qtd_parcelas', 'valor_parcela']);
@@ -142,6 +177,64 @@ test('o payload do n8n é o contrato, chave a chave (o exemplo do time do n8n)',
   const json = JSON.parse(JSON.stringify(payload));
   assert.equal(json.participante.rg, null);
   assert.equal(json.participante.endereco, null);
+  assert.equal(json.participante.responsavel, null);
+  assert.equal(json.contratante.cnpj, null);
+  assert.ok(!/origem|modalidade_do|"pro"|completa/.test(JSON.stringify(payload)), 'origem e modalidade do aluno não vão ao n8n');
+});
+
+test('o payload com a empresa contratando: razão social, CNPJ, o que é da PF em null e o responsável', () => {
+  const payload = lobby.payloadDoEliteens(vendaPj(), 'ELT-261210312345', VENDA_EM);
+  assert.deepEqual(payload.contratante, {
+    tipo_pessoa: 'PJ',
+    nome: EMPRESA.razao,
+    nacionalidade: null,
+    estado_civil: null,
+    profissao: null,
+    rg: null,
+    cpf: null,
+    cnpj: '22122190000152',
+    email: 'financeiro@quintalazul.exemplo.invalid',
+    telefone: '4832221100',
+    endereco: {
+      logradouro: 'Rua das Acácias', numero: '210', complemento: 'Apto 31',
+      bairro: 'Centro', cidade: 'Florianópolis', uf: 'SC', cep: '88010400',
+    },
+  });
+  assert.deepEqual(payload.participante.responsavel, {
+    nome: RESPONSAVEL_NA_PJ.nome, telefone: '48991234567', email: RESPONSAVEL_NA_PJ.email,
+  });
+  assert.deepEqual(Object.keys(payload.participante.responsavel), ['nome', 'telefone', 'email']);
+  // As mesmas chaves, na mesma ordem, da PF: nenhuma muda de nome nem sai.
+  const pf = lobby.payloadDoEliteens(venda(), 'ELT-261210312345', VENDA_EM);
+  assert.deepEqual(Object.keys(payload), Object.keys(pf));
+  assert.deepEqual(Object.keys(payload.contratante), Object.keys(pf.contratante));
+  assert.deepEqual(Object.keys(payload.participante), Object.keys(pf.participante));
+  // O resto é o da PF: o jovem, a turma (o mês da venda) e o pagamento.
+  assert.deepEqual(payload.turma, { codigo: 'ELT-2026-12', data_inicio: '2027-02-01' });
+  assert.deepEqual({ ...payload.participante, responsavel: null }, pf.participante);
+  assert.deepEqual(payload.pagamento, pf.pagamento);
+  assert.equal(payload.autorizacao_instagram, pf.autorizacao_instagram);
+  // O responsável com o que foi digitado com espaços e máscara: limpo.
+  const sujo = lobby.payloadDoEliteens(vendaPj({ eltRespNome: '  Marcos Albuquerque ', eltRespEmail: ' m@exemplo.invalid ' }), 'x', VENDA_EM);
+  assert.deepEqual([sujo.participante.responsavel.nome, sujo.participante.responsavel.email], ['Marcos Albuquerque', 'm@exemplo.invalid']);
+});
+
+test('o código da turma é ELT-AAAA-MM, o mês da venda no fuso de Brasília', () => {
+  assert.equal(lobby.codigoDaTurmaEliteens(VENDA_EM), 'ELT-2026-12');
+  assert.equal(lobby.codigoDaTurmaEliteens(new Date('2027-01-05T09:00:00-03:00')), 'ELT-2027-01');
+  // 23h de 30/11 em Brasília é 02h de 01/12 em UTC: a venda é de novembro.
+  assert.equal(lobby.codigoDaTurmaEliteens(new Date('2026-12-01T02:00:00Z')), 'ELT-2026-11');
+  // E 00h30 de 01/12 em Brasília (03h30 UTC) já é de dezembro.
+  assert.equal(lobby.codigoDaTurmaEliteens(new Date('2026-12-01T03:30:00Z')), 'ELT-2026-12');
+  // A virada do ano, idem.
+  assert.equal(lobby.codigoDaTurmaEliteens(new Date('2027-01-01T02:59:00Z')), 'ELT-2026-12');
+  assert.equal(lobby.codigoDaTurmaEliteens(new Date('2027-01-01T03:00:00Z')), 'ELT-2027-01');
+  // Sem data que preste, nada (e nunca um código de outro mês).
+  assert.equal(lobby.codigoDaTurmaEliteens(new Date('não é data')), '');
+  assert.equal(lobby.codigoDaTurmaEliteens('2026-12-10'), '');
+  // O payload leva o do instante dado, não o que estiver no estado.
+  const p = lobby.payloadDoEliteens(venda({ eltTurmaCodigo: 'ELT-1999-01' }), 'x', new Date('2027-03-15T10:00:00-03:00'));
+  assert.equal(p.turma.codigo, 'ELT-2027-03');
 });
 
 test('participante com RG e endereço próprio: o RG vai, e o endereço completo no formato do contratante', () => {
@@ -227,9 +320,9 @@ test('o dia sugerido acompanha o primeiro vencimento até o consultor escolher u
   assert.equal(lobby.vendaEliteensEmBranco().eltDiaEscolhido, false);
 });
 
-test('contratante: diz o que falta, e nada quando está completo', () => {
+test('contratante PF: diz o que falta, e nada quando está completo', () => {
   assert.deepEqual(lobby.faltasDoContratanteEliteens(venda()), []);
-  const vazio = { ...lobby.vendaEliteensEmBranco(), cep: '', endereco: '', numero: '', bairro: '', cidade: '', estado: '' };
+  const vazio = { ...lobby.vendaEliteensEmBranco(), eltTipoPessoa: 'PF', cep: '', endereco: '', numero: '', bairro: '', cidade: '', estado: '' };
   assert.deepEqual(lobby.faltasDoContratanteEliteens(vazio), [
     'o nome completo do contratante', 'o estado civil do contratante', 'a profissão do contratante',
     'o RG do contratante', 'o CPF do contratante', 'o e-mail do contratante', 'o telefone do contratante',
@@ -239,6 +332,24 @@ test('contratante: diz o que falta, e nada quando está completo', () => {
     ['a nacionalidade do contratante', 'o estado civil do contratante']);
   assert.deepEqual(lobby.faltasDoContratanteEliteens(venda({ eltCpf: '706.931.988-60', eltEmail: 'renata@', eltTelefone: '(48) 9987' })),
     ['um CPF válido do contratante', 'um e-mail válido do contratante', 'um telefone válido do contratante, com DDD']);
+});
+
+test('contratante PJ: CNPJ, razão social, contato e endereço; nada do que é só da PF', () => {
+  assert.deepEqual(lobby.faltasDoContratanteEliteens(vendaPj()), []);
+  // Os campos da PF em branco não fazem falta na empresa.
+  assert.deepEqual(lobby.faltasDoContratanteEliteens(vendaPj({
+    eltNome: '', eltNacionalidade: '', eltEstadoCivil: '', eltProfissao: '', eltRg: '', eltCpf: '',
+  })), []);
+  const vazio = { ...lobby.vendaEliteensEmBranco(), cnpj: '', razaoSocial: '', cep: '', endereco: '', numero: '', bairro: '', cidade: '', estado: '' };
+  assert.equal(vazio.eltTipoPessoa, 'PJ');
+  assert.deepEqual(lobby.faltasDoContratanteEliteens(vazio), [
+    'o CNPJ do contratante', 'a razão social do contratante', 'o e-mail do contratante', 'o telefone do contratante',
+    'o CEP', 'o endereço (logradouro)', 'o número do endereço', 'o bairro', 'a cidade', 'o estado (UF)',
+  ]);
+  assert.deepEqual(lobby.faltasDoContratanteEliteens(vendaPj({ cnpj: '22.122.190/0001-53', razaoSocial: ' Q ', eltEmail: 'x@', eltTelefone: '(48) 32' })), [
+    'um CNPJ válido do contratante', 'a razão social do contratante', 'um e-mail válido do contratante',
+    'um telefone válido do contratante, com DDD',
+  ]);
 });
 
 test('participante: o que falta, o CPF que não pode ser o do contratante e o endereço só quando não é o mesmo', () => {
@@ -261,13 +372,79 @@ test('participante: o que falta, o CPF que não pode ser o do contratante e o en
     'o CEP do participante', 'o endereço (logradouro) do participante', 'o número do endereço do participante',
     'o bairro do participante', 'a cidade do participante', 'o estado (UF) do participante',
   ]);
+  // Na PF, o responsável é o contratante: os campos dele nem contam.
+  assert.deepEqual(lobby.faltasDoParticipanteEliteens(venda({ eltRespNome: '', eltRespWhatsapp: '', eltRespEmail: '' }), HOJE), []);
 });
 
-test('turma: o código e a data de início, digitados', () => {
+test('participante com a empresa contratando: pede o responsável (nome, WhatsApp celular e e-mail)', () => {
+  assert.deepEqual(lobby.faltasDoParticipanteEliteens(vendaPj(), HOJE), []);
+  assert.deepEqual(lobby.faltasDoParticipanteEliteens(vendaPj({ eltRespNome: '', eltRespWhatsapp: '', eltRespEmail: '' }), HOJE), [
+    'o nome completo do responsável', 'o WhatsApp do responsável', 'o e-mail do responsável',
+  ]);
+  // O WhatsApp é um celular com DDD: o fixo e o sem DDD não servem.
+  assert.deepEqual(lobby.faltasDoResponsavelEliteens(vendaPj({ eltRespWhatsapp: '(48) 3222-1100', eltRespEmail: 'marcos@' })), [
+    'um WhatsApp válido do responsável (celular com DDD)', 'um e-mail válido do responsável',
+  ]);
+  assert.deepEqual(lobby.faltasDoResponsavelEliteens(vendaPj({ eltRespWhatsapp: '99123-4567' })),
+    ['um WhatsApp válido do responsável (celular com DDD)']);
+  assert.equal(lobby.isCelularEliteens('(48) 99123-4567'), true);
+  assert.equal(lobby.isCelularEliteens('(08) 99123-4567'), false);
+  assert.equal(lobby.isCelularEliteens('(48) 89123-4567'), false);
+  // Na PJ não há CPF do contratante: o CPF que sobrou de quando a venda era PF
+  // não impede o do jovem.
+  assert.deepEqual(lobby.faltasDoParticipanteEliteens(vendaPj({ eltParCpf: RESPONSAVEL.cpf }), HOJE), []);
+  // O que falta do jovem vem antes do que falta do responsável, na ordem da tela.
+  assert.deepEqual(lobby.faltasDoParticipanteEliteens(vendaPj({ eltParNome: '', eltRespEmail: '' }), HOJE),
+    ['o nome completo do participante', 'o e-mail do responsável']);
+});
+
+test('turma: o código não falta (é automático); a data de início, a origem e a modalidade, sim', () => {
   assert.deepEqual(lobby.faltasDaTurmaEliteens(venda()), []);
-  assert.deepEqual(lobby.faltasDaTurmaEliteens(venda({ eltTurmaCodigo: ' ', eltTurmaInicio: '' })),
-    ['o código da turma', 'a data de início da turma']);
-  assert.equal(lobby.payloadDoEliteens(venda({ eltTurmaCodigo: ' elt-2027-01 ' }), 'x').turma.codigo, 'ELT-2027-01');
+  assert.deepEqual(lobby.faltasDaTurmaEliteens(venda({ eltTurmaInicio: '', eltOrigem: '', eltModalidade: '' })),
+    ['a data de início da turma', 'a origem (Elite Pro ou Externo)', 'a modalidade (completa, online ou presencial)']);
+  // Só as da lista: Evo e Gestão não passam pela venda.
+  assert.deepEqual(lobby.faltasDaTurmaEliteens(venda({ eltOrigem: 'evo', eltModalidade: 'hibrida' })),
+    ['a origem (Elite Pro ou Externo)', 'a modalidade (completa, online ou presencial)']);
+  assert.deepEqual(lobby.ORIGENS_ELITEENS.map((o) => [o.id, o.label]), [['pro', 'Elite Pro'], ['externo', 'Externo']]);
+  assert.deepEqual(lobby.MODALIDADES_ELITEENS.map((o) => [o.id, o.label]),
+    [['completa', 'Completa'], ['online', 'Online'], ['presencial', 'Presencial']]);
+  for (const origem of ['pro', 'externo']) {
+    for (const modalidade of ['completa', 'online', 'presencial']) {
+      assert.deepEqual(lobby.faltasDaTurmaEliteens(venda({ eltOrigem: origem, eltModalidade: modalidade })), []);
+    }
+  }
+});
+
+test('o pré-cadastro do Eliteens: o jovem, o responsável, a empresa, origem, modalidade, turma e venda', () => {
+  // PF: o responsável é o contratante; sem empresa.
+  const pf = lobby.preCadastroDoEliteens(venda({ eltOrigem: 'externo', eltModalidade: 'online' }), 'ELT-261210312345', VENDA_EM);
+  assert.deepEqual(pf, {
+    nome: JOVEM.nome,
+    nascimento: '2011-03-15',
+    email: 'caio.albuquerque@exemplo.invalid',
+    responsavel: { nome: RESPONSAVEL.nome, whatsapp: '48998761234', email: 'renata.albuquerque@exemplo.invalid' },
+    empresa: null,
+    origem: 'externo',
+    modalidade: 'online',
+    inicio: '2027-02-01',
+    turma: 'ELT-2026-12',
+    numero_venda: 'ELT-261210312345',
+  });
+  // PJ: o responsável informado na etapa Participante, e a empresa.
+  const pj = lobby.preCadastroDoEliteens(vendaPj({ eltModalidade: 'presencial' }), 'ELT-261210312345', VENDA_EM);
+  assert.deepEqual(pj.responsavel, { nome: RESPONSAVEL_NA_PJ.nome, whatsapp: '48991234567', email: RESPONSAVEL_NA_PJ.email });
+  assert.deepEqual(pj.empresa, { cnpj: '22122190000152', nome: EMPRESA.razao });
+  assert.deepEqual([pj.origem, pj.modalidade, pj.inicio, pj.turma, pj.numero_venda],
+    ['pro', 'presencial', '2027-02-01', 'ELT-2026-12', 'ELT-261210312345']);
+  // Nem o CPF nem o endereço do jovem (nem os do contratante) vão.
+  for (const pre of [pf, pj, lobby.preCadastroDoEliteens(vendaPj({ eltParMesmoEndereco: false, eltParCep: '01310-100' }), 'x', VENDA_EM)]) {
+    assert.deepEqual(Object.keys(pre),
+      ['nome', 'nascimento', 'email', 'responsavel', 'empresa', 'origem', 'modalidade', 'inicio', 'turma', 'numero_venda']);
+    const json = JSON.stringify(pre);
+    assert.ok(!json.includes('83650790890') && !json.includes('836.507.908-90'), 'o CPF do jovem não vai');
+    assert.ok(!json.includes('70693198869') && !json.includes('706.931.988-69'), 'o CPF do contratante não vai');
+    assert.ok(!/cpf|endereco|cep|logradouro|Acácias|01310/i.test(json), 'nenhum endereço vai');
+  }
 });
 
 test('pagamento: o valor total, a forma, o dia (só parcelado) e o vencimento', () => {
@@ -292,7 +469,7 @@ test('pagamento: o valor total, a forma, o dia (só parcelado) e o vencimento', 
 
 test('o que o servidor assina sai do payload: o total e a forma de pagar, sem pessoa nem turma', () => {
   const payload = lobby.payloadDoEliteens(venda(), 'ELT-261209312345');
-  assert.deepEqual(lobby.valoresDoEliteens(payload, 'produtos', 'eliteens'), {
+  const assinado = {
     fluxo: 'eliteens',
     categoria_id: 'produtos',
     produto_id: 'eliteens',
@@ -303,7 +480,11 @@ test('o que o servidor assina sai do payload: o total e a forma de pagar, sem pe
     cronograma: [],
     protocolo: 'ELT-261209312345',
     eliteens: { modalidade: 'parcelada', forma: 'boleto', qtd_parcelas: 12, valor_parcela: 547 },
-  });
+  };
+  assert.deepEqual(lobby.valoresDoEliteens(payload, 'produtos', 'eliteens'), assinado);
+  // A empresa contratando não muda o que é assinado (TSK-1848): o comprovante
+  // não olha o contratante, e o backend aceita a PJ sem mudança.
+  assert.deepEqual(lobby.valoresDoEliteens(lobby.payloadDoEliteens(vendaPj(), 'ELT-261209312345'), 'produtos', 'eliteens'), assinado);
 });
 
 test('o número do contrato é o protocolo ELT-AAMMDDPRRRRR, e fica o mesmo até a forma mudar', () => {
