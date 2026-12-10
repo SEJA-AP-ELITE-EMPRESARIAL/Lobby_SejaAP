@@ -90,10 +90,14 @@ class Base(ComEliteensFalso, TestCase):
         conecta.start()
         self.addCleanup(conecta.stop)
 
-    def comprovante(self, protocolo=PROTOCOLO, **venda):
+    def comprovante(self, protocolo=PROTOCOLO, validado=True, **venda):
+        """O token, e, como no caminho normal, já validado pelo n8n (consumido)."""
         resposta = emite_comprovante(venda_eliteens(protocolo=protocolo, **venda), vendedor=self.consultor)
         self.assertEqual(resposta.status_code, 200, resposta.content)
-        return resposta.json()["comprovante"]
+        token = resposta.json()["comprovante"]
+        if validado:
+            ComprovanteVenda.objects.filter(pk=token.split(".")[0]).update(consumido_em=timezone.now())
+        return token
 
     def envia(self, pre, comprovante, usuario=None):
         return cliente_logado(usuario or self.consultor).post(
@@ -252,8 +256,22 @@ class ComprovanteTest(Base):
     def test_o_comprovante_ja_consumido_pelo_n8n_vale(self):
         """A tela chama depois do n8n, que já consumiu o comprovante na validação."""
         token = self.comprovante()
-        ComprovanteVenda.objects.update(consumido_em=timezone.now())
-        self.assertEqual(self.envia(pre_pf(), token).status_code, 201)
+        self.assertIsNotNone(ComprovanteVenda.objects.get().consumido_em)
+        with self.assertNoLogs("apps.eliteens.servicos", level="WARNING"):
+            self.assertEqual(self.envia(pre_pf(), token).status_code, 201)
+
+    def test_o_comprovante_que_o_n8n_nao_validou_passa_com_aviso_no_log(self):
+        """O contrato pede só assinatura, fluxo e protocolo; o rastro fica no log."""
+        token = self.comprovante(validado=False)
+        with self.assertLogs("apps.eliteens.servicos", level="WARNING") as logs:
+            resposta = self.envia(pre_pf(), token)
+        self.assertEqual(resposta.status_code, 201, resposta.content)
+        [aviso] = logs.output
+        self.assertIn(PROTOCOLO, aviso)
+        self.assertIn("não passou pela validação do n8n", aviso)
+        self.assertIn(f"Sessão de {self.consultor.pk}", aviso)
+        for dado in (JOVEM["nome"], JOVEM["email"]):
+            self.assertNotIn(dado, aviso)
 
 
 class FormaTest(Base):

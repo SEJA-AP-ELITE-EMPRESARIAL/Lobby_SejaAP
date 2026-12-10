@@ -8,7 +8,10 @@ O CAMINHO
    sessão do Lobby, o `preCadastroDoEliteens(d, protocolo)` e o comprovante.
 3. Aqui (`registrar`): o comprovante tem de ser DESTA venda — assinado por este
    servidor, do fluxo `eliteens` e com o mesmo protocolo. Sem essa trava,
-   qualquer sessão criaria aluno pendente no Eliteens.
+   qualquer sessão criaria aluno pendente no Eliteens com o número de qualquer
+   venda. A trava NÃO prova que o n8n aceitou a venda (um consultor pode emitir
+   um comprovante e chamar a rota direto): o comprovante que o n8n não validou
+   passa, com um WARNING no log, e a coordenação ainda aprova cada pendente lá.
 4. O corpo do contrato do Eliteens (TSK-1849) é montado AQUI (`montar_corpo`):
    o jovem, o responsável e a empresa da tela, o consultor da sessão, a data
    da venda e o pagamento do que o comprovante ASSINOU (nunca do que o
@@ -276,6 +279,17 @@ def registrar(corpo, consultor):
         return _a_mesma_venda(existente, comprovante), False
 
     corpo_do_eliteens = montar_corpo(da_tela(dados), comprovante, consultor)
+    if comprovante.consumido_em is None:
+        # A rota aceita o comprovante só assinado (o contrato da TSK-1850), mas o
+        # caminho normal é o n8n validá-lo ANTES de responder à tela. Sem a
+        # validação, ou o n8n deixou a venda passar sem ela (o Lobby fora, a
+        # saída "Conferir"), ou alguém chamou a rota sem mandar a venda: fica o
+        # rastro, sem dado do aluno.
+        logger.warning(
+            "pré-cadastro do Eliteens %s: o comprovante não passou pela validação do n8n "
+            "(/api/venda/validar); confira a venda. Sessão de %s",
+            comprovante.protocolo, getattr(consultor, "pk", None),
+        )
     try:
         # O ponto de salvamento: dois pedidos juntos da mesma venda, o segundo
         # bate no índice único e acha o primeiro.
