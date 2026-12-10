@@ -39,8 +39,10 @@
  *    modalidade (os testes de front conferem chave a chave);
  * 6. os prints da PF e da PJ, no computador e no celular.
  * E o mês que vira com o Resumo aberto (o relógio passa de 30/11 23h58 para
- * 01/12 00h01): o Finalizar para, mostra a turma e o número novos, e o segundo
- * envio leva os dois.
+ * 01/12 00h01, com um redesenho da tela no meio): o Finalizar para, mostra a
+ * turma e o número novos, e o segundo envio leva os dois; num aparelho em Manaus
+ * só o mês de Brasília vira (o dia do aparelho, o do número, não), e o Finalizar
+ * para só pela turma.
  *
  * Pessoas, CPFs, CNPJs e e-mails são inventados (CPF e CNPJ de dígito válido,
  * e-mail em exemplo.invalid). Os prints vão para tests/e2e/prints-da-rodada/
@@ -781,11 +783,9 @@ test('celular (390 px), contratante PJ: o CNPJ validado, o responsável e o Resu
   }
 });
 
-test('o mês vira com o Resumo aberto: o Finalizar para, mostra a turma e o número novos, e o segundo envio leva os dois', async ({ page }) => {
-  await comWebhookDeTeste(page);
-  const n8n = await n8nFalso(page);
-  // 23h58 de 30/11/2026 em Brasília: a turma de novembro.
-  await page.clock.setFixedTime(new Date('2026-11-30T23:58:00-03:00'));
+// Até o Resumo com o relógio parado em `antes` (PF, boleto 12×), conferindo a
+// turma de novembro e o número do contrato.
+async function ateOResumoNaVirada(page, numeroAntes) {
   await entrar(page);
   await abrirEliteens(page);
   await contratante(page);
@@ -802,11 +802,32 @@ test('o mês vira com o Resumo aberto: o Finalizar para, mostra a turma e o núm
   await continuar(page);
   await etapa(page, 'Confirme o pedido');
   await expect(page.locator('[data-turma-resumo]')).toHaveText('ELT-2026-11');
-  await expect(page.locator('[data-numero-contrato]')).toHaveText(/^ELT-2611303\d{5}$/);
+  await expect(page.locator('[data-numero-contrato]')).toHaveText(numeroAntes);
+}
 
-  // 00h01 de 01/12: o mês virou com o Resumo aberto. O primeiro Finalizar não
-  // envia: mostra o número e a turma novos.
+// Um redesenho da tela sem mexer na venda: a volta à aba reconsulta os
+// departamentos, e a resposta troca o estado do App.
+async function redesenha(page) {
+  const resposta = page.waitForResponse((r) => r.url().includes('/api/departamentos'));
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await resposta;
+  await page.waitForTimeout(300);
+}
+
+test('o mês vira com o Resumo aberto: o Finalizar para, mostra a turma e o número novos, e o segundo envio leva os dois', async ({ page }) => {
+  await comWebhookDeTeste(page);
+  const n8n = await n8nFalso(page);
+  // 23h58 de 30/11/2026 em Brasília: a turma de novembro.
+  await page.clock.setFixedTime(new Date('2026-11-30T23:58:00-03:00'));
+  await ateOResumoNaVirada(page, /^ELT-2611303\d{5}$/);
+
+  // 00h01 de 01/12: o mês virou com o Resumo aberto. Um redesenho no meio (a
+  // reconsulta dos departamentos) não troca a turma do Resumo sem aviso: ela é a
+  // que ele mostrou ao abrir.
   await page.clock.setFixedTime(new Date('2026-12-01T00:01:00-03:00'));
+  await redesenha(page);
+  await expect(page.locator('[data-turma-resumo]')).toHaveText('ELT-2026-11');
+  // O primeiro Finalizar não envia: mostra o número e a turma novos.
   await finalizar(page).click();
   await expect(page.getByRole('status').filter({ hasText: 'O dia virou' }))
     .toContainText(/o número do contrato passou a ser ELT-2612013\d{5}, e a turma passou a ser ELT-2026-12\./);
@@ -822,6 +843,44 @@ test('o mês vira com o Resumo aberto: o Finalizar para, mostra a turma e o núm
   expect(n8n.vendas[0].id_venda).toBe(contrato);
   expect(n8n.vendas[0].turma).toEqual({ codigo: 'ELT-2026-12', data_inicio: '2027-02-01' });
   expect(n8n.outros).toEqual([]);
+});
+
+test('aparelho em Manaus: o mês de Brasília vira e o dia do aparelho não; o Finalizar para só pela turma', async ({ browser }) => {
+  const contexto = await browser.newContext({
+    baseURL: process.env.E2E_URL,
+    viewport: { width: 1440, height: 900 },
+    locale: 'pt-BR',
+    timezoneId: 'America/Manaus',
+  });
+  const page = await contexto.newPage();
+  try {
+    await comWebhookDeTeste(page);
+    const n8n = await n8nFalso(page);
+    // 22h58 de 30/11 em Manaus (23h58 em Brasília): a turma de novembro, o dia 30.
+    await page.clock.setFixedTime(new Date('2026-11-30T23:58:00-03:00'));
+    await ateOResumoNaVirada(page, /^ELT-2611303\d{5}$/);
+    const numero = await page.locator('[data-numero-contrato]').textContent();
+
+    // 23h01 em Manaus é 00h01 de 01/12 em Brasília: a turma vira, o dia do
+    // aparelho (o do número do contrato) não.
+    await page.clock.setFixedTime(new Date('2026-12-01T00:01:00-03:00'));
+    await redesenha(page);
+    await expect(page.locator('[data-turma-resumo]')).toHaveText('ELT-2026-11');
+    await finalizar(page).click();
+    await expect(page.getByRole('status').filter({ hasText: 'O dia virou' }))
+      .toHaveText(/O dia virou desde que o Resumo abriu, e a turma passou a ser ELT-2026-12\. Confira e finalize de novo\./);
+    await expect(page.locator('[data-turma-resumo]')).toHaveText('ELT-2026-12');
+    await expect(page.locator('[data-numero-contrato]')).toHaveText(numero);
+    expect(n8n.vendas).toEqual([]);
+
+    await finalizar(page).click();
+    await expect(page.locator('[data-protocolo]')).toHaveText(numero);
+    expect(n8n.vendas).toHaveLength(1);
+    expect(n8n.vendas[0].turma.codigo).toBe('ELT-2026-12');
+    expect(n8n.outros).toEqual([]);
+  } finally {
+    await contexto.close();
+  }
 });
 
 test('a resposta do CEP antigo não passa por cima do endereço do CEP novo', async ({ page }) => {
