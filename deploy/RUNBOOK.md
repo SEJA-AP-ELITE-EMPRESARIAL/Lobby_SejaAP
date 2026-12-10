@@ -491,6 +491,59 @@ mas não é enviado: o envio é outro card, pelo servidor do Lobby.
 **Caminho de volta:** a imagem anterior do front (o código da turma volta a
 ser digitado, e o contratante volta a ser só PF). Nada no banco para desfazer.
 
+### Venda com CNPJ de teste (TSK-1846)
+
+A venda com um CNPJ da lista de teste (a mesma do Conecta, TSK-1844: três
+falsos, `11.111.111/1000-00`, `22.222.222/2000-00` e `33.333.333/3000-00`, e um
+real, de uma empresa do dono do sistema) **não sai do Lobby**: nenhum webhook de
+envio do n8n é chamado, e a tela mostra "Venda de TESTE: nada foi enviado" com o
+payload que teria saído. Ver o README, *Venda com CNPJ de teste*. A lista mora
+em `backend/apps/vendas/cnpjs_de_teste.py`; mudou no Conecta, muda lá (e
+o deploy é este mesmo).
+
+**O deploy** é o roteiro [Front + backend](#front--backend): **sem migration**,
+sem variável nova, e **nada no n8n**. Os dois sobem juntos de propósito: a tela
+nova pede a lista ao backend (`GET /api/venda/cnpjs-de-teste`) ao abrir; com o
+backend velho, a rota dá 404, os falsos voltam a ser "CNPJ inválido" e o real
+voltaria a ser uma venda de verdade.
+
+**Depois de publicar:**
+
+1. A rota responde só com sessão:
+
+   ```bash
+   curl -s -o /dev/null -w '%{http_code}\n' https://lobby.sejaap.com.br/api/venda/cnpjs-de-teste
+   # 401
+   ```
+
+2. A validação do n8n recusa a venda de teste (o `<TOKEN>` é o
+   `LOBBY_N8N_TOKEN`, como no `deploy/N8N-VALIDACAO.md`):
+
+   ```bash
+   curl -s -X POST https://lobby.sejaap.com.br/api/venda/validar \
+     -H 'Authorization: Bearer <TOKEN>' -H 'Content-Type: application/json' \
+     -d '{"comprovante":null,"valores":{"fluxo":"elite","cnpj":"11111111100000"}}'
+   # {"valido":false,"motivo":"valores_invalidos","detalhe":"CNPJ de teste: …"}
+   ```
+
+3. No navegador, **recarregue a aba** (a de antes do deploy não tem a lista) e,
+   com o DevTools aberto na aba *Rede* filtrada por `n8n.sejaap.com.br`, faça
+   uma venda Elite com `11.111.111/1000-00` até o *Finalizar cadastro*: a razão
+   social vem "Empresa Teste 1" sem chamar o `brasilapi-cnpj`, um aviso amarelo
+   "Venda de TESTE" acompanha a venda, e o fim é "Venda de TESTE: nada foi
+   enviado" com o payload. A aba *Rede* não mostra chamada ao n8n (a lupa do
+   CEP, se usada, chama o `busca-cep`: é consulta, não envio). Um
+   `44.444.444/4000-00` continua "CNPJ inválido".
+
+**Aba aberta antes do deploy:** ela não conhece a lista. Os falsos já são
+"CNPJ inválido" nela; o real passaria como venda de verdade, salvo no Casais
+(o comprovante dele leva o documento, e o servidor recusa com 422). Antes de
+testar com o real, recarregue.
+
+**Caminho de volta:** a imagem anterior do front e do backend (as duas: só o
+front de volta fica sem a recusa na tela; só o backend de volta deixa a tela
+nova sem a lista, e o real volta a sair). Nada no banco para desfazer.
+
 ### Redis do Lobby (TSK-1068)
 
 O compose tem um serviço `redis` (container `lobby-redis`): `redis:7-alpine`, com
