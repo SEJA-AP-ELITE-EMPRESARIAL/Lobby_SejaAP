@@ -427,12 +427,12 @@ Conecta.
    # Eliteens ELT eliteens None <a última ordem de Produtos>
    ```
 
-3. Nesta entrega o `ELITEENS_SEND_WEBHOOK_URL` do `index.html` está **vazio**: o
-   consultor abre e preenche, e o *Finalizar* fica desabilitado no Resumo, com o
-   aviso "Envio do Eliteens ainda não configurado.". É o esperado: nenhuma venda
-   sai até o passo seguinte.
+3. Naquela entrega o *Finalizar* ficava desabilitado no Resumo, à espera do
+   webhook. Desde a TSK-1850 o envio está ligado (abaixo, *Webhook ligado e o
+   pré-cadastro no Eliteens*).
 
-**Ligar o envio** (depois, num deploy só de front, quando o n8n tiver o fluxo):
+**Ligar o envio** (feito na TSK-1850; fica como referência, se o endereço do
+webhook mudar um dia):
 
 - o fluxo do n8n ativo, em POST e com CORS para `https://lobby.sejaap.com.br`,
   validando a venda pelo `/api/venda/validar` e comparando o `pagamento` do
@@ -448,11 +448,9 @@ Conecta.
 
   Sem o 204, o consultor preenche tudo e a venda para no "Falha de conexão ao
   enviar o cadastro";
-- a URL no `ELITEENS_SEND_WEBHOOK_URL` e, no mesmo commit, os testes que hoje
-  conferem a URL vazia: o `tests/front/eliteens.test.mjs` (a linha da constante)
-  e o primeiro teste do `tests/e2e/eliteens.spec.mjs` (o *Finalizar* travado; o
-  segundo põe uma URL de teste no lugar da linha vazia e para se ela não estiver
-  lá).
+- a URL no `ELITEENS_SEND_WEBHOOK_URL` e, no mesmo commit, os testes que a
+  conferem: o `tests/front/eliteens.test.mjs` (a linha da constante) e o
+  `n8nFalso` do `tests/e2e/eliteens.spec.mjs` (o caminho que ele responde).
 
 **Caminho de volta:** a imagem anterior (o passo 1 do roteiro) e, se for o caso,
 `migrate catalogo 0018` (apaga o produto; para se ele tiver venda emitida — e
@@ -472,9 +470,9 @@ responsável pelo jovem (nome, WhatsApp e e-mail). Ver o README, *Eliteens*.
 
 **O deploy** é o roteiro [Só o front](#só-o-front) (o `index.html`): **sem migration**, sem
 variável nova, e o backend não muda (o comprovante assina só o dinheiro e
-nunca olhou o contratante, então aceita a empresa como está). O
-`ELITEENS_SEND_WEBHOOK_URL` continua **vazio**: o *Finalizar* segue travado no
-Resumo, e nenhuma venda sai. Confira depois de publicar, em Produtos →
+nunca olhou o contratante, então aceita a empresa como está). Naquela entrega o
+*Finalizar* seguia travado no Resumo (o webhook foi ligado na TSK-1850).
+Confira depois de publicar, em Produtos →
 Eliteens: a etapa Contratante abre em *Empresa*, e a etapa Turma mostra o
 código do mês corrente (`ELT-AAAA-MM`) sem campo para digitá-lo.
 
@@ -485,11 +483,106 @@ n8n ganhou `contratante.tipo_pessoa`, `contratante.cnpj` e
 Eliteens", tem os dois exemplos). O fluxo do n8n tem de aceitar os dois tipos
 antes da URL entrar no `index.html`.
 
-**O pré-cadastro do aluno no Eliteens** (`preCadastroDoEliteens`) está montado
-mas não é enviado: o envio é outro card, pelo servidor do Lobby.
+**O pré-cadastro do aluno no Eliteens** (`preCadastroDoEliteens`) é enviado
+desde a TSK-1850 (abaixo).
 
 **Caminho de volta:** a imagem anterior do front (o código da turma volta a
 ser digitado, e o contratante volta a ser só PF). Nada no banco para desfazer.
+
+#### Webhook ligado e o pré-cadastro no Eliteens (TSK-1850)
+
+O `ELITEENS_SEND_WEBHOOK_URL` passa a ser
+`https://n8n.sejaap.com.br/webhook/onboarding-cliente-eliteens` (a preflight foi
+conferida em 10/12/2026: 204, com a origem do lobby, POST e o `content-type`), e
+a venda do Eliteens sai. Depois do sucesso no n8n, a tela manda ao backend o
+pré-cadastro do aluno com o comprovante da venda, e o **backend** o manda ao
+Eliteens (`POST {ELITEENS_URL}/api/integracoes/lobby/pre-cadastros/`, a rota da
+TSK-1849), gravando antes uma linha `PreCadastroEliteens`. Ver o README,
+*Integrações*, "Pré-cadastro no Eliteens".
+
+**Antes do deploy:**
+
+- o fluxo do n8n ativo (confira a preflight de novo no dia: o comando está em
+  *Ligar o envio*, acima, com o caminho `onboarding-cliente-eliteens`);
+- a chave da integração: o **mesmo valor** que o Eliteens tem na
+  `LOBBY_INTEGRACAO_CHAVE` dele (no mínimo 32 letras; sem ela lá, o Eliteens
+  responde 503 e tudo fica pendente). Quem põe o valor é o dono; ela nunca vai
+  ao navegador nem ao repositório.
+
+**O deploy** exige migration (`eliteens/0001`, só cria a tabela) e **duas
+variáveis novas** no `lobby.env`:
+
+| Variável | Valor |
+|---|---|
+| `ELITEENS_URL` | a URL base do Eliteens, em https, sem barra no fim |
+| `ELITEENS_INTEGRACAO_CHAVE` | a chave acima |
+| `LOBBY_RATE_ELITEENS_PRE_CADASTRO` | opcional (padrão `60/hour`, por pessoa) |
+
+1. As variáveis no `lobby.env` (com o editor, como root: o valor da chave não
+   passa pela linha de comando).
+2. Roteiro [Com migration](#com-migration-a-ordem-importa): front e backend
+   **juntos**. Um front novo com o backend antigo manda a venda e recebe 404 no
+   pré-cadastro: a tela de sucesso mostra "não foi registrado: avise a
+   coordenação", e nada fica gravado para reenviar.
+3. Confira:
+
+   ```bash
+   sudo docker compose exec backend python manage.py showmigrations eliteens        # [X] 0001_pre_cadastro
+   sudo docker compose exec backend python manage.py shell -c \
+     "from apps.eliteens.cliente import configuracao; print('ligada' if configuracao() else 'DESLIGADA')"
+   curl -s -o /dev/null -w '%{http_code}\n' -X POST https://lobby.sejaap.com.br/api/venda/eliteens/pre-cadastro   # 401: pede sessão
+   sudo docker compose exec backend python manage.py reenviar_pre_cadastros_eliteens --listar   # 0 pendente(s)…
+   ```
+
+   Sem `ELITEENS_URL` ou sem a chave (o "DESLIGADA"), a venda sai do mesmo
+   jeito: o pré-cadastro fica gravado como `pendente_envio`, com o aviso
+   `pré-cadastro do Eliteens … gravado e pendente de envio` no log, e vai quando
+   as variáveis entrarem (o reenvio, abaixo).
+
+**O reenvio (cron).** O que o Eliteens não recebeu na hora (5xx, lento, fora)
+fica `pendente_envio`; o comando manda de novo, até o teto de 48 tentativas,
+depois vira `erro`. A linha do cron, **instalada noutro card** (de operação),
+em `/etc/cron.d/lobby-reenvio-eliteens`:
+
+```cron
+*/30 * * * * root cd /opt/conecta/app/Lobby_SejaAP && flock -n /run/lobby-reenvio-eliteens.lock docker compose exec -T backend python manage.py reenviar_pre_cadastros_eliteens >> /var/log/lobby-reenvio-eliteens.log 2>&1
+```
+
+O `flock` impede duas passadas juntas; o `-T` é porque o cron não tem
+terminal. A saída leva o protocolo, a situação e o motivo, nunca dado do aluno.
+Sem as variáveis, o comando avisa e sai com 0 (não mexe em nada).
+
+**Ver os pendentes de envio:**
+
+```bash
+sudo docker compose exec backend python manage.py reenviar_pre_cadastros_eliteens --listar
+# ELT-261210312345  pendente_envio  3 tentativa(s)  criado em 10/12/2026 09:00  HTTP 503 integracao_desligada
+# 1 pendente(s) de envio, 0 com erro, 12 enviado(s).
+```
+
+Ou no `/django-admin/` → *Eliteens* → *pré-cadastros do Eliteens* (só
+leitura, filtro por situação; o corpo não aparece, por ser dado de menor).
+
+**Os `erro`** não são reenviados sozinhos. O motivo diz o que foi:
+
+- `HTTP 401 chave_invalida`: a chave dos dois lados não bate. Acerte a
+  `ELITEENS_INTEGRACAO_CHAVE` (ou a `LOBBY_INTEGRACAO_CHAVE` do Eliteens),
+  recrie o backend (`sudo docker compose up -d backend`) e rode uma vez
+  `reenviar_pre_cadastros_eliteens --incluir-erros`;
+- `HTTP 3xx (redirecionamento…)`: a `ELITEENS_URL` está errada (http, outro
+  caminho). Mesmo caminho: corrija, recrie, `--incluir-erros`;
+- `HTTP 400 dados_invalidos: <campos>`: o Eliteens recusou o dado (um e-mail,
+  a idade). Reenviar não muda nada: avise a coordenação para cadastrar o aluno
+  à mão no Eliteens; a linha fica como registro;
+- `desistiu depois de 48 tentativas`: o Eliteens ficou fora por mais de um dia.
+  Com ele de volta, `--incluir-erros`.
+
+**Caminho de volta:** liste antes o que está pendente (`--listar`): voltar
+apaga. Depois, a imagem anterior de front **e** backend (o passo 1 do roteiro)
+e `sudo docker compose run --rm --no-deps backend python manage.py migrate
+eliteens zero` (apaga a tabela, com os pendentes). As duas variáveis podem
+ficar no `lobby.env`: o código de antes não as lê. Com o front de antes, o
+*Finalizar* do Eliteens volta a ficar travado no Resumo.
 
 ### Redis do Lobby (TSK-1068)
 
