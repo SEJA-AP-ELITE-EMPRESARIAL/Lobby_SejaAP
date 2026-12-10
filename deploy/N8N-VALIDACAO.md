@@ -342,10 +342,15 @@ quem.
 
 ## À parte: o fluxo do Eliteens (TSK-1840)
 
-O Eliteens ainda **não tem webhook**: o `ELITEENS_SEND_WEBHOOK_URL` do
-`index.html` está vazio nesta entrega, e o *Finalizar* fica travado no Resumo.
-Quem construir o fluxo: o JSON, chave a chave, está no README (*Integrações*,
-"Venda Eliteens"); ligar o envio é o RUNBOOK, *Eliteens*. Desde a TSK-1848 o
+Desde a TSK-1850 o Eliteens tem webhook: o `ELITEENS_SEND_WEBHOOK_URL` do
+`index.html` é o `onboarding-cliente-eliteens`. O JSON, chave a chave, está no
+README (*Integrações*, "Venda Eliteens"); trocar o endereço é o RUNBOOK,
+*Eliteens*. O pré-cadastro do aluno no Eliteens **não passa pelo n8n**: depois
+do sucesso no webhook, o backend do Lobby o manda direto ao Eliteens (README,
+"Pré-cadastro no Eliteens"); o fluxo não precisa cadastrar o aluno lá. A venda
+que o fluxo bloqueia (`received: false`) não manda o pré-cadastro: se a
+investigação a liberar, o aluno tem de ser cadastrado à mão no Eliteens (RUNBOOK,
+*Eliteens*). Desde a TSK-1848 o
 contratante é pessoa física ou empresa (`contratante.tipo_pessoa`, `"PF"` ou
 `"PJ"`; na PJ o `cnpj` vem preenchido, o CPF, o RG e os dados civis vêm `null`,
 e o `participante.responsavel` traz o responsável pelo jovem): o fluxo tem de

@@ -12,13 +12,16 @@
 //   com dígitos e datas AAAA-MM-DD; desde a TSK-1848, o contratante pessoa
 //   física ou empresa (`tipo_pessoa`, `cnpj`, `participante.responsavel`) e o
 //   código da turma automático (ELT-AAAA-MM, o mês da venda em Brasília);
-// - o pré-cadastro do aluno no Eliteens (`preCadastroDoEliteens`, TSK-1848, ainda
-//   sem envio): origem, modalidade e o responsável, sem CPF nem endereço do jovem;
+// - o pré-cadastro do aluno no Eliteens (`preCadastroDoEliteens`, TSK-1848):
+//   origem, modalidade e o responsável, sem CPF nem endereço do jovem. Desde a
+//   TSK-1850 ele vai ao backend do Lobby depois da venda (o envio em si é do
+//   `tests/front/sessao.test.mjs`);
 // - o pagamento: as quatro formas, a modalidade, as parcelas (1 a 12) e a
 //   parcela (total ÷ parcelas no centavo, o `round2` do Casais);
 // - o que falta em cada etapa (o "Continuar" com algo faltando não avança);
 // - o que o servidor assina, e o número do contrato (ELT-AAMMDDPRRRRR);
-// - o Finalizar travado: a URL do webhook está vazia nesta entrega.
+// - o webhook ligado (TSK-1850), o pré-cadastro chamado só depois do sucesso, e
+//   a tela de sucesso com "Venda enviada!" e a linha discreta do pré-cadastro.
 //
 // Pessoas, CPFs, CNPJs e e-mails são inventados (dígitos válidos, domínio
 // exemplo.invalid).
@@ -557,11 +560,50 @@ test('idade e datas: o Resumo mostra a idade do participante', () => {
   assert.equal(lobby.nascimentoValido('1899-12-31', HOJE), false);
 });
 
-test('o webhook do Eliteens está vazio nesta entrega, e o Finalizar depende dele', () => {
-  assert.match(html, /^const ELITEENS_SEND_WEBHOOK_URL = '';$/m);
+test('o webhook do Eliteens está ligado (TSK-1850), e o Finalizar ainda depende dele', () => {
+  assert.match(html, /^const ELITEENS_SEND_WEBHOOK_URL = 'https:\/\/n8n\.sejaap\.com\.br\/webhook\/onboarding-cliente-eliteens';$/m);
+  assert.ok(!/VAZIA de propósito/.test(html), 'o comentário de URL vazia saiu');
   assert.match(html, /const eliteensEnvioConfigurado = !!ELITEENS_SEND_WEBHOOK_URL;/);
   assert.match(html, /enabled = eltContratanteValid && eltParticipanteValid && eltTurmaValid && eltPagamentoValid && eliteensEnvioConfigurado && !sending;/);
   assert.match(html, /Envio do Eliteens ainda não configurado\./);
   // E o envio passa pelo comprovante, como os outros.
   assert.match(html, /enviaEsta\(\{ url: ELITEENS_SEND_WEBHOOK_URL, payload, valores, geracao \}, protocolo\)/);
+});
+
+test('o pré-cadastro vai ao backend só depois do sucesso da venda, sem segurar a tela', () => {
+  const finalizar = html.slice(html.indexOf('const finalizeEliteens = async () =>'), html.indexOf('const finalize = async () =>'));
+  const envio = finalizar.indexOf('await enviaEsta(');
+  const naoSaiu = finalizar.indexOf('if (!enviada) return;');
+  const preCadastro = finalizar.indexOf('enviaPreCadastroEliteens(preCadastro, payload.comprovante, geracao)');
+  assert.ok(envio > 0 && naoSaiu > envio && preCadastro > naoSaiu, 'o pré-cadastro sai depois do sucesso no n8n');
+  // Sem `await`: a tela de sucesso não espera o Eliteens; e o resultado só vale
+  // para o mesmo atendimento.
+  assert.ok(!/await enviaPreCadastroEliteens/.test(finalizar));
+  assert.match(finalizar, /if \(desta === atendimento\.current\) patch\(\{ eltPreCadastro: situacao \}\)/);
+  // O mesmo estado e o mesmo instante do payload do n8n.
+  assert.match(finalizar, /const preCadastro = preCadastroDoEliteens\(s, protocolo, agora\);/);
+  // A venda que o n8n bloqueou (`received: false`) não vira aluno no Eliteens.
+  const bloqueio = finalizar.indexOf('const bloqueada = vendaBloqueadaNoN8n(enviada.resposta);');
+  assert.ok(bloqueio > naoSaiu && bloqueio < preCadastro, 'confere o bloqueio antes de mandar');
+  assert.match(finalizar, /if \(!bloqueada\) \{\n\s+enviaPreCadastroEliteens\(/);
+  assert.match(finalizar, /eltPreCadastro: bloqueada \? 'bloqueada' : 'enviando',/);
+  // Só uma chamada no index.html: a do Finalizar do Eliteens.
+  assert.equal(html.match(/enviaPreCadastroEliteens\(/g).length, 2, 'a definição e a chamada no Finalizar');
+  // A venda nunca é reenviada por causa dele: o catch do Finalizar é o de antes.
+  assert.ok(!/eltPreCadastro[^\n]*sendState: 'error'/.test(finalizar));
+});
+
+test('a tela de sucesso diz "Venda enviada!" e só mostra a linha do pré-cadastro quando ele não chegou', () => {
+  assert.match(html, /isEliteens \? 'Venda enviada!' : 'Cadastro enviado!'/);
+  assert.ok(html.includes("'O cadastro no Eliteens será reenviado.'"));
+  assert.ok(html.includes("'O Eliteens recusou o cadastro: avise a coordenação.'"));
+  assert.ok(html.includes("'O cadastro no Eliteens não foi registrado: avise a coordenação.'"));
+  assert.ok(html.includes("'A venda ficou para conferência, e o cadastro no Eliteens não foi feito: avise a coordenação.'"));
+  assert.ok(html.includes("isEliteens && ['pendente', 'recusado', 'nao_gravado', 'bloqueada'].includes(s.eltPreCadastro)"));
+  // Sair com ele a caminho pede confirmação (a resposta se perderia).
+  assert.ok(html.includes("if (s.screen === 'success' && s.eltPreCadastro === 'enviando'"));
+  // Enquanto o pré-cadastro vai (`enviando`), o "Novo cadastro" espera, para o aviso não se perder.
+  assert.ok(html.includes("isEliteens && s.eltPreCadastro === 'enviando'\n                ? <button className=\"btn-prim\" disabled data-pre-cadastro-enviando>"));
+  // A venda em branco começa sem pré-cadastro (o `restart` também a usa).
+  assert.equal(lobby.vendaEliteensEmBranco().eltPreCadastro, null);
 });

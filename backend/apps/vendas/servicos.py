@@ -658,6 +658,24 @@ def _abre_token(token):
     return identificador, assinatura
 
 
+def comprovante_assinado(token):
+    """O comprovante do token, se ele existe e a assinatura confere; `None` se não.
+
+    Não consome nem olha a validade, e não confere valores: é para quem precisa
+    saber só que ESTE servidor emitiu aquele comprovante — o pré-cadastro do
+    Eliteens (TSK-1850), que chega depois de o n8n já o ter consumido. Quem
+    chama confere o resto (o fluxo e o protocolo).
+    """
+    partes = _abre_token(token)
+    if partes is None:
+        return None
+    try:
+        comprovante = ComprovanteVenda.objects.get(pk=partes[0])
+    except (ComprovanteVenda.DoesNotExist, ValueError, TypeError, ValidationError):
+        return None
+    return comprovante if comprovante.assinatura_confere(partes[1]) else None
+
+
 def _comprovante_que_passaria(token, valores) -> bool:
     """O comprovante existe, confere, não foi usado nem venceu, e é destes valores.
 
