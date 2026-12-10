@@ -393,9 +393,31 @@ test('participante com a empresa contratando: pede o responsável (nome, WhatsAp
   // Na PJ não há CPF do contratante: o CPF que sobrou de quando a venda era PF
   // não impede o do jovem.
   assert.deepEqual(lobby.faltasDoParticipanteEliteens(vendaPj({ eltParCpf: RESPONSAVEL.cpf }), HOJE), []);
-  // O que falta do jovem vem antes do que falta do responsável, na ordem da tela.
-  assert.deepEqual(lobby.faltasDoParticipanteEliteens(vendaPj({ eltParNome: '', eltRespEmail: '' }), HOJE),
-    ['o nome completo do participante', 'o e-mail do responsável']);
+  // Na ordem da tela: o jovem, o responsável e, por último, o endereço do jovem.
+  assert.deepEqual(lobby.faltasDoParticipanteEliteens(vendaPj({ eltParNome: '', eltRespEmail: '', eltParMesmoEndereco: false, eltParCep: '' }), HOJE), [
+    'o nome completo do participante', 'o e-mail do responsável', 'o CEP do participante',
+    'o endereço (logradouro) do participante', 'o número do endereço do participante', 'o bairro do participante',
+    'a cidade do participante', 'o estado (UF) do participante',
+  ]);
+});
+
+test('PF com o que sobrou de quando a venda era PJ: nada da empresa nem do responsável vai a lugar nenhum', () => {
+  const sobra = {
+    cnpj: EMPRESA.cnpj, razaoSocial: EMPRESA.razao,
+    eltRespNome: RESPONSAVEL_NA_PJ.nome, eltRespWhatsapp: RESPONSAVEL_NA_PJ.whatsapp, eltRespEmail: RESPONSAVEL_NA_PJ.email,
+  };
+  const limpa = lobby.payloadDoEliteens(venda(), 'x', VENDA_EM);
+  const comSobra = lobby.payloadDoEliteens(venda(sobra), 'x', VENDA_EM);
+  assert.deepEqual(comSobra, limpa);
+  assert.equal(comSobra.contratante.cnpj, null);
+  assert.equal(comSobra.contratante.nome, RESPONSAVEL.nome);
+  assert.equal(comSobra.participante.responsavel, null);
+  const pre = lobby.preCadastroDoEliteens(venda(sobra), 'x', VENDA_EM);
+  assert.equal(pre.empresa, null);
+  assert.deepEqual(pre.responsavel, { nome: RESPONSAVEL.nome, whatsapp: '48998761234', email: 'renata.albuquerque@exemplo.invalid' });
+  assert.deepEqual(pre, lobby.preCadastroDoEliteens(venda(), 'x', VENDA_EM));
+  // E a PF não pede responsável nem CNPJ.
+  assert.deepEqual(lobby.faltasDoContratanteEliteens(venda({ cnpj: '', razaoSocial: '' })), []);
 });
 
 test('turma: o código não falta (é automático); a data de início, a origem e a modalidade, sim', () => {

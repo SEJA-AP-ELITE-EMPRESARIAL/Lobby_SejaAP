@@ -38,6 +38,9 @@
  *    da PF (cnpj e responsavel null), com a turma do mês e sem origem nem
  *    modalidade (os testes de front conferem chave a chave);
  * 6. os prints da PF e da PJ, no computador e no celular.
+ * E o mês que vira com o Resumo aberto (o relógio passa de 30/11 23h58 para
+ * 01/12 00h01): o Finalizar para, mostra a turma e o número novos, e o segundo
+ * envio leva os dois.
  *
  * Pessoas, CPFs, CNPJs e e-mails são inventados (CPF e CNPJ de dígito válido,
  * e-mail em exemplo.invalid). Os prints vão para tests/e2e/prints-da-rodada/
@@ -302,6 +305,14 @@ test('o card sem preço, o que falta em cada etapa, a turma travada, o Resumo da
   ]);
   await contratante(page);
   await expect(page.locator('[data-faltas]')).toHaveCount(0);
+  // Na PF o telefone é o WhatsApp do responsável no Eliteens: um fixo não trava
+  // a venda, mas a tela avisa.
+  await expect(page.locator('[data-telefone-nao-celular]')).toHaveCount(0);
+  await page.locator('#elt-telefone').fill('4832221100');
+  await expect(page.locator('[data-telefone-nao-celular]')).toBeVisible();
+  await expect(page.locator('[data-faltas]')).toHaveCount(0);
+  await page.locator('#elt-telefone').fill(CONTRATANTE.telefone);
+  await expect(page.locator('[data-telefone-nao-celular]')).toHaveCount(0);
   await continuar(page);
 
   // 2. Participante em branco; depois o CPF do contratante no participante.
@@ -618,6 +629,7 @@ test('com um webhook de teste, contratante PJ: o CNPJ validado, o responsável p
   // lista nome, WhatsApp e e-mail dele.
   await participante(page);
   await expect(page.locator('[data-responsavel]')).toBeVisible();
+  await expect(page.getByText('Mesmo endereço da empresa contratante')).toBeVisible();
   await continuar(page);
   await expect(faltas(page)).toHaveText([
     'o nome completo do responsável', 'o WhatsApp do responsável', 'o e-mail do responsável',
@@ -650,6 +662,7 @@ test('com um webhook de teste, contratante PJ: o CNPJ validado, o responsável p
   await expect(page.locator('[data-turma-resumo]')).toHaveText(TURMA);
   await expect(page.locator('[data-origem-resumo]')).toHaveText('Externo');
   await expect(page.locator('[data-modalidade-resumo]')).toHaveText('Presencial');
+  await expect(page.locator('[data-endereco-participante-resumo]')).toHaveText('O mesmo da empresa contratante');
   await page.screenshot({ path: PRINTS + '44-eliteens-resumo-pj.png', fullPage: true });
   const contrato = await page.locator('[data-numero-contrato]').textContent();
   expect(contrato).toMatch(/^ELT-2612103\d{5}$/);
@@ -766,6 +779,49 @@ test('celular (390 px), contratante PJ: o CNPJ validado, o responsável e o Resu
   } finally {
     await contexto.close();
   }
+});
+
+test('o mês vira com o Resumo aberto: o Finalizar para, mostra a turma e o número novos, e o segundo envio leva os dois', async ({ page }) => {
+  await comWebhookDeTeste(page);
+  const n8n = await n8nFalso(page);
+  // 23h58 de 30/11/2026 em Brasília: a turma de novembro.
+  await page.clock.setFixedTime(new Date('2026-11-30T23:58:00-03:00'));
+  await entrar(page);
+  await abrirEliteens(page);
+  await contratante(page);
+  await continuar(page);
+  await participante(page);
+  await continuar(page);
+  await etapa(page, 'Turma');
+  await expect(page.locator('[data-turma-codigo]')).toHaveText('ELT-2026-11');
+  await page.locator('#elt-turma-inicio').fill('2027-02-01');
+  await botao(page, 'Externo').click();
+  await botao(page, 'Completa').click();
+  await continuar(page);
+  await boletoEm12(page);
+  await continuar(page);
+  await etapa(page, 'Confirme o pedido');
+  await expect(page.locator('[data-turma-resumo]')).toHaveText('ELT-2026-11');
+  await expect(page.locator('[data-numero-contrato]')).toHaveText(/^ELT-2611303\d{5}$/);
+
+  // 00h01 de 01/12: o mês virou com o Resumo aberto. O primeiro Finalizar não
+  // envia: mostra o número e a turma novos.
+  await page.clock.setFixedTime(new Date('2026-12-01T00:01:00-03:00'));
+  await finalizar(page).click();
+  await expect(page.getByRole('status').filter({ hasText: 'O dia virou' }))
+    .toContainText(/o número do contrato passou a ser ELT-2612013\d{5}, e a turma passou a ser ELT-2026-12\./);
+  await expect(page.locator('[data-turma-resumo]')).toHaveText('ELT-2026-12');
+  await expect(page.locator('[data-numero-contrato]')).toHaveText(/^ELT-2612013\d{5}$/);
+  expect(n8n.vendas).toEqual([]);
+
+  // O segundo envia, com os dois novos.
+  const contrato = await page.locator('[data-numero-contrato]').textContent();
+  await finalizar(page).click();
+  await expect(page.locator('[data-protocolo]')).toHaveText(contrato);
+  expect(n8n.vendas).toHaveLength(1);
+  expect(n8n.vendas[0].id_venda).toBe(contrato);
+  expect(n8n.vendas[0].turma).toEqual({ codigo: 'ELT-2026-12', data_inicio: '2027-02-01' });
+  expect(n8n.outros).toEqual([]);
 });
 
 test('a resposta do CEP antigo não passa por cima do endereço do CEP novo', async ({ page }) => {

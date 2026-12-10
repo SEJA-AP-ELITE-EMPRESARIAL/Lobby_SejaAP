@@ -478,7 +478,10 @@ Casais — Produto → Contratante → Participante → Turma → Pagamento → 
   Casais e com o mesmo padrão: abre em **Empresa**.
   - *Pessoa física* — o responsável pelo jovem: nome, nacionalidade (abre
     "brasileira"), estado civil (a lista da tela: `ESTADOS_CIVIS`), profissão,
-    RG, CPF, e-mail, telefone e endereço completo, com a busca do CEP.
+    RG, CPF, e-mail, telefone e endereço completo, com a busca do CEP. O
+    telefone aparece como "Telefone (WhatsApp)": é o WhatsApp do responsável no
+    pré-cadastro do Eliteens. Um fixo não trava a venda (a regra da PF não
+    mudou), mas a tela avisa que ele não parece celular.
   - *Empresa* — CNPJ com o **Validar CNPJ** (a mesma consulta do n8n do Elite e
     do Casais, que preenche a razão social e o endereço), razão social, e-mail,
     telefone e endereço. Nacionalidade, estado civil, profissão e RG não
@@ -488,8 +491,9 @@ Casais — Produto → Contratante → Participante → Turma → Pagamento → 
 - **Participante:** o jovem — nome, nacionalidade (abre "brasileira"), data de
   nascimento (a tela mostra a idade; não pode ser depois de hoje), RG
   (opcional), CPF (na PF, não pode ser o do contratante), e-mail e telefone. A
-  caixa "Mesmo endereço do contratante" abre marcada; desmarcada, pede o
-  endereço dele, com a mesma busca do CEP. E a autorização de uso de imagem no
+  caixa "Mesmo endereço do contratante" (na PJ, "Mesmo endereço da empresa
+  contratante") abre marcada; desmarcada, pede o endereço dele, com a mesma
+  busca do CEP. E a autorização de uso de imagem no
   Instagram, que abre desmarcada ("não"). Com a **empresa** contratando, a etapa
   pede também o **responsável pelo jovem** — nome, WhatsApp (celular com DDD:
   11 dígitos, com o 9) e e-mail, obrigatórios —, porque o Eliteens exige um
@@ -502,9 +506,12 @@ Casais — Produto → Contratante → Participante → Turma → Pagamento → 
   Pro* ou *Externo*: o Evo e o Gestão têm a vaga inclusa e não passam pela
   venda) e a **modalidade** (*completa*, *online* ou *presencial*), as três
   obrigatórias e no Resumo. Origem e modalidade **não vão ao n8n**: são do
-  pré-cadastro do aluno no Eliteens (abaixo). Se o mês virar com o Resumo
+  pré-cadastro do aluno no Eliteens (abaixo). O Resumo guarda a turma que
+  mostrou ao abrir, junto com o número do contrato: se o mês virar com ele
   aberto, o *Finalizar* para e mostra a turma nova, como já fazia com o número
-  do contrato quando o dia vira.
+  quando o dia vira. O número do contrato (o `AAMMDD`) segue a data do aparelho,
+  como em todo o Lobby; a turma, a de Brasília — num aparelho em outro fuso, os
+  dois podem discordar perto da meia-noite do último dia do mês.
 - **Pagamento:** o valor total é **livre** — o consultor digita, sem tabela, sem
   gerente e sem autorização (nem no catálogo, nem no Admin Lobby). Pix à vista,
   boleto à vista, boleto parcelado (2 a 12×) ou cartão (1 a 12×; o 1× é à
