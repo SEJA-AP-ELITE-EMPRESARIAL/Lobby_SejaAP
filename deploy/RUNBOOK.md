@@ -532,7 +532,17 @@ variáveis novas** no `lobby.env`:
      "from apps.eliteens.cliente import configuracao; print('ligada' if configuracao() else 'DESLIGADA')"
    curl -s -o /dev/null -w '%{http_code}\n' -X POST https://lobby.sejaap.com.br/api/venda/eliteens/pre-cadastro   # 401: pede sessão
    sudo docker compose exec backend python manage.py reenviar_pre_cadastros_eliteens --listar   # 0 pendente(s)…
+   # A chave vale? Um corpo vazio, que o Eliteens confere a chave e recusa sem gravar nada:
+   sudo docker compose exec backend python manage.py shell -c \
+     "from apps.eliteens import cliente; print(cliente.enviar({}, 'teste-da-chave'))"
    ```
+
+   O teste da chave deve dar `tipo='erro'` com `HTTP 400 dados_invalidos…` (a
+   chave passou; o corpo vazio é que foi recusado, e nada foi gravado lá).
+   `HTTP 401 chave_invalida` é a chave errada, `HTTP 503 integracao_desligada`
+   é o Eliteens sem a chave dele, e `HTTP 3xx` é a URL errada: acerte antes da
+   primeira venda. (O teste deixa um ERROR `recusado` no log, com o protocolo
+   `teste-da-chave`: é ele.)
 
    Sem `ELITEENS_URL` ou sem a chave (o "DESLIGADA"), a venda sai do mesmo
    jeito: o pré-cadastro fica gravado como `pendente_envio`, com o aviso
@@ -571,28 +581,41 @@ Ou no `/django-admin/` → *Eliteens* → *pré-cadastros do Eliteens* (só
 leitura, filtro por situação; o corpo não aparece, por ser dado de menor, e
 sai da linha quando o Eliteens o recebe).
 
-**Os `erro`** não são reenviados sozinhos (a tela disse ao consultor "O
-Eliteens recusou o cadastro: avise a coordenação."). O motivo diz o que foi:
+**Os `erro`** não são reenviados sozinhos. O recusado na hora apareceu ao
+consultor como "O Eliteens recusou o cadastro: avise a coordenação."; o que
+virou `erro` pelo teto ninguém viu (o consultor leu "será reenviado"): só o
+`--listar` e o log o mostram. **Um caminho só para cada aluno:** o que vai pelo
+`--incluir-erros` não é cadastrado à mão, e vice-versa — senão o Eliteens
+recebe o pré-cadastro de um aluno que já está lá, e aprová-lo renova o
+contrato. Antes de cadastrar à mão, a coordenação confere o motivo no
+`--listar` com quem opera. O motivo decide:
 
-- `HTTP 401 chave_invalida`: a chave dos dois lados não bate. Acerte a
-  `ELITEENS_INTEGRACAO_CHAVE` (ou a `LOBBY_INTEGRACAO_CHAVE` do Eliteens),
-  recrie o backend (`sudo docker compose up -d backend`) e rode uma vez
-  `reenviar_pre_cadastros_eliteens --incluir-erros`;
-- `HTTP 3xx (redirecionamento…)`: a `ELITEENS_URL` está errada (outro
-  domínio, um caminho a mais). Mesmo caminho: corrija, recrie,
-  `--incluir-erros`. (Uma URL em `http` nem chega a ser usada: a integração
-  fica DESLIGADA, com um ERROR no log, e tudo fica `pendente_envio`.);
-- `HTTP 400 dados_invalidos: <campos>`: o Eliteens recusou o dado (um e-mail,
-  a idade). Reenviar não muda nada: avise a coordenação para cadastrar o aluno
-  à mão no Eliteens; a linha fica como registro;
-- `desistiu depois de 48 tentativas`: o Eliteens ficou fora por mais de um dia.
-  Com ele de volta, `--incluir-erros`. Se a última foi `HTTP 200 sem o id do
-  contrato`, quem respondeu talvez nem seja o Eliteens: confira a
-  `ELITEENS_URL` antes.
+- **Configuração, vai pelo `--incluir-erros` (nada à mão):**
+  - `HTTP 401 chave_invalida`: a chave dos dois lados não bate. Acerte a
+    `ELITEENS_INTEGRACAO_CHAVE` (ou a `LOBBY_INTEGRACAO_CHAVE` do Eliteens),
+    recrie o backend (`sudo docker compose up -d backend`), confira com o teste
+    da chave (acima) e rode uma vez `reenviar_pre_cadastros_eliteens
+    --incluir-erros`;
+  - `HTTP 3xx (redirecionamento…)`: a `ELITEENS_URL` está errada (outro
+    domínio, um caminho a mais). Mesmo caminho: corrija, recrie,
+    `--incluir-erros`. (Uma URL em `http` nem chega a ser usada: a integração
+    fica DESLIGADA, com um ERROR no log, e tudo fica `pendente_envio`.);
+  - `desistiu depois de 48 tentativas`: o Eliteens ficou fora por mais de um
+    dia. Com ele de volta, `--incluir-erros`. Se a última foi `HTTP 200 sem o
+    id do contrato`, quem respondeu talvez nem seja o Eliteens: confira a
+    `ELITEENS_URL` antes.
+- **Dado, vai à mão (o `--incluir-erros` não resolve):** `HTTP 400
+  dados_invalidos: <campos>` (um e-mail, a idade) e `HTTP 413 corpo_grande`.
+  A coordenação cadastra o aluno à mão no Eliteens; a linha fica como
+  registro. Se o `--incluir-erros` rodar depois, o Eliteens a recusa de novo
+  (o mesmo dado), sem criar nada.
 
-`--incluir-erros` dá uma tentativa a **todos** os `erro`, inclusive os 400
-(que o Eliteens recusa de novo, sem estrago: ele não duplica o
-`numero_venda`).
+**A venda que o n8n bloqueou** (o ramo *Bloquear* do
+[N8N-VALIDACAO](N8N-VALIDACAO.md), que responde 200 com `received: false`)
+não manda o pré-cadastro: a tela mostra "Venda enviada!" como antes, sem
+linha, e o Lobby não guarda nada dela. Se a investigação liberar a venda, o
+aluno não está no Eliteens: a coordenação o cadastra à mão (ou a venda é
+refeita no Lobby).
 
 **Outra venda com o mesmo número** (ERROR `outra venda com o mesmo número` no
 log, e a tela mostrou "não foi registrado: avise a coordenação"): duas vendas
@@ -600,17 +623,26 @@ sortearam os mesmos cinco dígitos do protocolo no mesmo dia e na mesma forma de
 pagamento. O Lobby não grava a segunda (o Eliteens também não a aceitaria, com
 o mesmo `numero_venda`): a coordenação cadastra o segundo aluno à mão.
 
-**Caminho de volta:** liste antes o que está pendente (`--listar`) e anote os
-protocolos: a coordenação cadastra esses alunos à mão. Depois, a imagem
-anterior de front **e** backend (o passo 1 do roteiro). A tabela pode ficar: o
-código de antes não a lê, e o próximo deploy desta entrega a encontra como
-está. Para apagá-la, rode **antes** de voltar a imagem, com o backend novo
-ainda no ar: `sudo docker compose exec backend python manage.py migrate
-eliteens zero` (apaga a tabela, com os pendentes) — com a imagem anterior, o
-comando falha (`App 'eliteens' does not have migrations`), porque o app não
-existe lá. As duas variáveis podem ficar no `lobby.env`: o código de antes não
-as lê. Com o front de antes, o *Finalizar* do Eliteens volta a ficar travado
-no Resumo.
+**Caminho de volta**, nesta ordem:
+
+1. Com o backend novo ainda no ar, liste o que não foi
+   (`reenviar_pre_cadastros_eliteens --listar`) e anote os protocolos.
+2. Decida o destino desses alunos — **um só**:
+   - **a volta é passageira** (esta entrega volta logo): mantenha a tabela e
+     **não** cadastre ninguém à mão; o reenvio do próximo deploy os entrega;
+   - **a volta é para ficar:** apague a tabela AGORA, ainda com o backend novo
+     (`sudo docker compose exec backend python manage.py migrate eliteens
+     zero`), e a coordenação cadastra à mão os anotados. Com a imagem
+     anterior o comando não roda mais (`App 'eliteens' does not have
+     migrations`: o app existe lá, mas sem as migrations).
+3. A imagem anterior de front **e** backend (o passo 1 do roteiro). Com o
+   front de antes, o *Finalizar* do Eliteens volta a ficar travado no Resumo.
+4. Se o cron já estiver instalado, comente a linha de
+   `/etc/cron.d/lobby-reenvio-eliteens` (com o código de antes ela só dá
+   `Unknown command` a cada 30 minutos); descomente quando esta entrega
+   voltar.
+
+As duas variáveis podem ficar no `lobby.env`: o código de antes não as lê.
 
 ### Redis do Lobby (TSK-1068)
 

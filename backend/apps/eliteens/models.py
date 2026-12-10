@@ -21,9 +21,11 @@ from django.db import models
 class PreCadastroEliteens(models.Model):
     class Situacao(models.TextChoices):
         # Gravado e ainda não aceito: o reenvio tenta de novo (o Eliteens fora,
-        # lento, com 5xx, ou a integração sem URL ou chave no ambiente).
+        # lento, com 5xx, 408 ou 429, um 2xx sem o `id`, ou a integração sem URL
+        # ou chave no ambiente).
         PENDENTE_ENVIO = "pendente_envio", "pendente de envio"
-        # O Eliteens respondeu 201 (novo) ou 200 (já tinha esta venda).
+        # O Eliteens respondeu 201 (novo) ou 200 (já tinha esta venda), com o
+        # `id` do contrato. O corpo sai da linha.
         ENVIADO = "enviado", "enviado"
         # O Eliteens recusou (4xx: validação, chave, corpo grande), ou o reenvio
         # chegou ao teto de tentativas. Sem reenvio automático: depois de
