@@ -42,7 +42,7 @@ const lobby = new Function(
   + ' nascimentoValido, idadeEm, faltasDoContratanteEliteens, faltasDoParticipanteEliteens, faltasDaTurmaEliteens,'
   + ' faltasDoPagamentoEliteens, numeroDoContratoEliteens, payloadDoEliteens, valoresDoEliteens, getCat, stepsDoFluxo,'
   + ' fluxoDaVenda, comPrimeiroVencimentoEliteens, codigoDaTurmaEliteens, preCadastroDoEliteens,'
-  + ' faltasDoResponsavelEliteens, isCelularEliteens, ORIGENS_ELITEENS, MODALIDADES_ELITEENS };',
+  + ' faltasDoResponsavelEliteens, isCelularEliteens, ORIGENS_ELITEENS, MODALIDADES_ELITEENS, comTipoPessoaEliteens };',
 )(
   async () => { throw new Error('o Eliteens não chama o backend daqui'); },
   () => false,
@@ -86,7 +86,8 @@ function venda(mudancas = {}) {
 function vendaPj(mudancas = {}) {
   return venda({
     eltTipoPessoa: 'PJ',
-    cnpj: EMPRESA.cnpj, razaoSocial: EMPRESA.razao,
+    // `cnpjStatus` é do App (a consulta do "Validar CNPJ"): 'done', consultado.
+    cnpj: EMPRESA.cnpj, cnpjStatus: 'done', razaoSocial: EMPRESA.razao,
     eltEmail: 'financeiro@quintalazul.exemplo.invalid', eltTelefone: '(48) 3222-1100',
     eltRespNome: RESPONSAVEL_NA_PJ.nome, eltRespWhatsapp: RESPONSAVEL_NA_PJ.whatsapp, eltRespEmail: RESPONSAVEL_NA_PJ.email,
     ...mudancas,
@@ -350,6 +351,31 @@ test('contratante PJ: CNPJ, razão social, contato e endereço; nada do que é s
     'um CNPJ válido do contratante', 'a razão social do contratante', 'um e-mail válido do contratante',
     'um telefone válido do contratante, com DDD',
   ]);
+  // O CNPJ tem de passar pela consulta: trocado (a consulta volta a 'idle') ou
+  // nunca consultado, a razão social e o endereço podem ser de outra empresa.
+  assert.deepEqual(lobby.faltasDoContratanteEliteens(vendaPj({ cnpjStatus: 'idle' })), ['a consulta do CNPJ (o "Validar CNPJ")']);
+  assert.deepEqual(lobby.faltasDoContratanteEliteens(vendaPj({ cnpjStatus: undefined })), ['a consulta do CNPJ (o "Validar CNPJ")']);
+  assert.deepEqual(lobby.faltasDoContratanteEliteens(vendaPj({ cnpjStatus: 'loading' })), ['a consulta do CNPJ terminar']);
+  // A consulta que falhou deixa seguir com o que o consultor digitou.
+  assert.deepEqual(lobby.faltasDoContratanteEliteens(vendaPj({ cnpjStatus: 'manual' })), []);
+  // Na PF, a consulta do CNPJ não conta.
+  assert.deepEqual(lobby.faltasDoContratanteEliteens(venda({ cnpj: EMPRESA.cnpj, cnpjStatus: 'idle' })), []);
+});
+
+test('trocar o tipo do contratante não apaga nada, e avisa quando já havia contato ou endereço', () => {
+  const branca = lobby.vendaEliteensEmBranco();
+  assert.equal(branca.eltTipoTrocado, false);
+  // Sem nada digitado: troca sem aviso.
+  assert.deepEqual(lobby.comTipoPessoaEliteens({ ...branca, cep: '', endereco: '' }, 'PF'), { eltTipoPessoa: 'PF', eltTipoTrocado: false });
+  // O mesmo tipo: nada muda.
+  assert.deepEqual(lobby.comTipoPessoaEliteens(vendaPj(), 'PJ'), {});
+  // Com o contato ou o endereço da empresa: troca, avisa, e não apaga nada.
+  const d = vendaPj();
+  const troca = lobby.comTipoPessoaEliteens(d, 'PF');
+  assert.deepEqual(troca, { eltTipoPessoa: 'PF', eltTipoTrocado: true });
+  assert.deepEqual(lobby.comTipoPessoaEliteens({ ...branca, cep: '', endereco: '', eltTelefone: '(48) 3222-1100' }, 'PF').eltTipoTrocado, true);
+  // O aviso fica, mesmo voltando ao tipo de antes.
+  assert.equal(lobby.comTipoPessoaEliteens({ ...d, ...troca }, 'PJ').eltTipoTrocado, true);
 });
 
 test('participante: o que falta, o CPF que não pode ser o do contratante e o endereço só quando não é o mesmo', () => {

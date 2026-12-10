@@ -1982,6 +1982,9 @@ function vendaEliteensEmBranco() {
     // telefone do contratante valem para os dois tipos; nome, nacionalidade,
     // estado civil, profissão, RG e CPF, só para a pessoa física.
     eltTipoPessoa: 'PJ',
+    // O tipo foi trocado com contato ou endereço já preenchidos: eles ficam (o
+    // Casais faz igual), e a tela avisa para conferir.
+    eltTipoTrocado: false,
     eltNome: '', eltNacionalidade: ELITEENS_NACIONALIDADE_PADRAO, eltEstadoCivil: '', eltProfissao: '',
     eltRg: '', eltCpf: '', eltEmail: '', eltTelefone: '',
     // O responsável pelo jovem, pedido só com a empresa contratando (TSK-1848).
@@ -2109,6 +2112,15 @@ function faltasDaPessoaEliteens(p, de) {
 }
 // O contratante pessoa física (o responsável pelo jovem) ou a empresa.
 const contratanteEPfEliteens = (d) => d.eltTipoPessoa === 'PF';
+// Trocar o tipo do contratante não apaga nada (um clique errado não custa o
+// que foi digitado): o e-mail, o telefone e o endereço valem para os dois
+// tipos e ficam. Se já havia algum deles, a tela avisa para conferir.
+function comTipoPessoaEliteens(d, tipo) {
+  if (tipo === d.eltTipoPessoa) return {};
+  const havia = [d.eltEmail, d.eltTelefone, d.cep, d.endereco, d.numero, d.complemento, d.bairro, d.cidade, d.estado]
+    .some((v) => String(v || '').trim());
+  return { eltTipoPessoa: tipo, eltTipoTrocado: !!d.eltTipoTrocado || havia };
+}
 function faltasDoContratanteEliteens(d) {
   const faltas = [];
   if (contratanteEPfEliteens(d)) {
@@ -2120,6 +2132,12 @@ function faltasDoContratanteEliteens(d) {
     faltas.push(...faltasDaPessoaEliteens({ cpf: d.eltCpf, email: d.eltEmail, telefone: d.eltTelefone }, 'do contratante'));
   } else {
     if (!isCNPJ(d.cnpj)) faltas.push(onlyDigits(d.cnpj).length === 14 ? 'um CNPJ válido do contratante' : 'o CNPJ do contratante');
+    // O CNPJ tem de ter passado pela consulta (o "Validar CNPJ"): trocar os
+    // dígitos volta a consulta ao começo, e a razão social e o endereço que
+    // ficaram na tela seriam os da empresa anterior. A consulta que falha
+    // ('manual') deixa seguir com o que o consultor digitar.
+    else if (d.cnpjStatus === 'loading') faltas.push('a consulta do CNPJ terminar');
+    else if (d.cnpjStatus !== 'done' && d.cnpjStatus !== 'manual') faltas.push('a consulta do CNPJ (o "Validar CNPJ")');
     if ((d.razaoSocial || '').trim().length <= 2) faltas.push('a razão social do contratante');
     faltas.push(...faltasDoContatoEliteens({ email: d.eltEmail, telefone: d.eltTelefone }, 'do contratante'));
   }
@@ -6955,7 +6973,7 @@ function App({ motivoAoAbrir }) {
 
       <div className="card" style={{ marginBottom: 18 }}>
         <div className="sec-title" style={{ marginBottom: 12 }}>Identificação</div>
-        {seletorTipoPessoa(s.eltTipoPessoa, (tipo) => patch({ eltTipoPessoa: tipo }))}
+        {seletorTipoPessoa(s.eltTipoPessoa, (tipo) => patch((d) => comTipoPessoaEliteens(d, tipo)))}
         {eltPf ? (
           <>
             <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 14 }}>
@@ -7000,6 +7018,9 @@ function App({ motivoAoAbrir }) {
             </div>
           </>
         )}
+        {s.eltTipoTrocado && avisoAmarelo('swap_horiz',
+          `O tipo do contratante mudou, e o e-mail, o telefone e o endereço abaixo continuam os de antes. Confira se valem para ${eltPf ? 'a pessoa física' : 'a empresa'}.`,
+          { 'data-tipo-trocado': true })}
       </div>
 
       <div className="card" style={{ marginBottom: 18 }}>

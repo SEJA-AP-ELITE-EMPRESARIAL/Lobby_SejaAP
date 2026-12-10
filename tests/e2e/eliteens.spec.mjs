@@ -79,6 +79,7 @@ const OUTRO_CPF = '390.180.022-08';
 // A empresa contratante (TSK-1848): o CNPJ, a resposta da consulta falsa do
 // n8n e o responsável pelo jovem.
 const CNPJ = '46.821.357/0001-31';
+const OUTRO_CNPJ = '73.915.482/0001-83';
 const EMPRESA = {
   razao_social: 'Oficina Lume Educação Ltda',
   logradouro: 'Rua Felipe Schmidt', numero: '515', complemento: 'Sala 702',
@@ -626,6 +627,15 @@ test('com um webhook de teste, contratante PJ: o CNPJ validado, o responsável p
   await expect(page.locator('[data-conferencia]')).toHaveCount(0);
   await expect(page.locator('[data-faltas]')).toHaveCount(0);
   await page.screenshot({ path: PRINTS + '42-eliteens-contratante-pj.png', fullPage: true });
+  // Outro CNPJ depois da consulta: a razão social e o endereço na tela são os
+  // da empresa anterior, e a etapa só avança com a consulta do novo.
+  await page.locator('#elt-cnpj').fill(OUTRO_CNPJ);
+  await continuar(page);
+  await expect(faltas(page)).toHaveText(['a consulta do CNPJ (o "Validar CNPJ")']);
+  await page.locator('#elt-cnpj').fill(CNPJ);
+  await page.getByRole('button', { name: /Validar CNPJ/ }).click();
+  await expect(page.locator('[data-cnpj-encontrado]')).toBeVisible();
+  await expect(page.locator('[data-faltas]')).toHaveCount(0);
   await continuar(page);
 
   // 3. Participante com a empresa contratando: sem o responsável, não avança e
@@ -919,9 +929,14 @@ test('a resposta do CNPJ que chega depois de trocar para pessoa física não pas
   await expect(page.locator('#elt-cidade')).toHaveValue('Palhoça');
   // De volta à empresa, a busca não ficou presa no "Buscando…", e a razão
   // social não veio: dá para validar de novo.
+  await expect(page.locator('[data-tipo-trocado]')).toHaveCount(0);
   await tipoPessoa(page, 'PJ').click();
   await expect(page.getByRole('button', { name: /Validar CNPJ/ })).toBeEnabled();
   await expect(page.locator('#elt-razao')).toHaveValue('');
+  // O endereço digitado para a PF ficou, e a tela avisa para conferir se ele
+  // vale para a empresa.
+  await expect(page.locator('#elt-logradouro')).toHaveValue('Rua das Acácias');
+  await expect(page.locator('[data-tipo-trocado]')).toContainText('Confira se valem para a empresa.');
   expect(await perguntasAoConecta(request)).toEqual([]);
 });
 

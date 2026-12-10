@@ -489,7 +489,13 @@ Casais — Produto → Contratante → Participante → Turma → Pagamento → 
     Eliteens não pergunta nada ao Conecta. CNPJ, razão social e endereço são os
     campos do Elite, do DH e do Casais. A consulta do CNPJ que chega depois de
     o consultor trocar para pessoa física fica de fora: não passa por cima do
-    endereço digitado para a PF.
+    endereço digitado para a PF. E o CNPJ tem de passar pela consulta para a
+    etapa avançar: trocar os dígitos depois de validar pede a consulta de novo
+    (senão a razão social e o endereço seriam os da empresa anterior); a
+    consulta que falha deixa seguir com o que o consultor digitar.
+  - Trocar o tipo não apaga nada: o e-mail, o telefone e o endereço valem para
+    os dois e ficam. Se já havia algum deles, a tela avisa para conferir se
+    valem para o tipo novo.
 - **Participante:** o jovem — nome, nacionalidade (abre "brasileira"), data de
   nascimento (a tela mostra a idade; não pode ser depois de hoje), RG
   (opcional), CPF (na PF, não pode ser o do contratante), e-mail e telefone. A
