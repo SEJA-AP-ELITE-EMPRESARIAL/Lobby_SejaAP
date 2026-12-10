@@ -150,6 +150,22 @@ test('carregar: a rota com a sessão; resposta fora do contrato ou 5xx não muda
   }
 });
 
+test('carregar: a rota que não responde não prende a abertura nem o envio (o prazo)', async () => {
+  // Uma resposta que só termina se o pedido for abortado.
+  const l = lobby({
+    lista: null,
+    regra: (url, init) => new Promise((_, recusa) => {
+      init.signal.addEventListener('abort', () => recusa(new DOMException('abortado', 'AbortError')));
+    }),
+  });
+  const inicio = Date.now();
+  assert.equal(await l.carregaCnpjsDeTeste({ prazoMs: 30 }), false);
+  assert.ok(Date.now() - inicio < 2000);
+  assert.equal(l.cnpjsDeTeste.mapa, null);
+  assert.ok(l.fetch.chamadas[0].init.signal, 'o pedido leva o sinal do prazo');
+  assert.match(html, /const CNPJS_DE_TESTE_PRAZO_MS = 10 \* 1000;/);
+});
+
 test('carregar: o 401 derruba a sessão (lança), como toda chamada da API', async () => {
   const l = lobby({ lista: null, regra: () => resposta(401, { erro: 'Sessão encerrada.' }) });
   await assert.rejects(l.carregaCnpjsDeTeste(), (e) => l.fimDeSessao(e));

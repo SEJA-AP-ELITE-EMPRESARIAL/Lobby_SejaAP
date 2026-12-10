@@ -1000,6 +1000,10 @@ const onlyDigits = (v) => String(v || '').replace(/\D/g, '');
  * Bloco autossuficiente (sem `onlyDigits`): os testes de `tests/front/` o leem
  * sozinho. */
 const CNPJS_DE_TESTE_ROTA = '/api/venda/cnpjs-de-teste';
+// O prazo da busca: a abertura do lobby a espera junto do catálogo, e o envio, de
+// novo se ela não veio. Uma rota que não responde não pode deixar o lobby em
+// "Abrindo…" nem o Finalizar parado: estourou, é a lista indisponível.
+const CNPJS_DE_TESTE_PRAZO_MS = 10 * 1000;
 // `mapa`: Map(14 dígitos → nome, ou null no real). null = a lista ainda não veio.
 const cnpjsDeTeste = { mapa: null };
 // Só a máscara sai (ponto, hífen, barra, espaço), como no servidor: o que sobra
@@ -1024,11 +1028,14 @@ function guardaCnpjsDeTeste(d) {
   cnpjsDeTeste.mapa = mapa;
   return true;
 }
-// Busca a lista. Só o fim da sessão lança (quem cuida é o login); rede, 5xx e
-// resposta fora do contrato deixam como estava, e devolvem false.
-async function carregaCnpjsDeTeste() {
+// Busca a lista. Só o fim da sessão lança (quem cuida é o login); rede, 5xx,
+// resposta fora do contrato e o prazo estourado deixam como estava, e devolvem
+// false.
+async function carregaCnpjsDeTeste({ prazoMs = CNPJS_DE_TESTE_PRAZO_MS } = {}) {
+  const controle = typeof AbortController === 'function' ? new AbortController() : null;
+  const prazo = controle ? setTimeout(() => controle.abort(), prazoMs) : null;
   try {
-    const r = await apiFetch(CNPJS_DE_TESTE_ROTA, { cache: 'no-store' });
+    const r = await apiFetch(CNPJS_DE_TESTE_ROTA, { cache: 'no-store', ...(controle ? { signal: controle.signal } : {}) });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     if (!guardaCnpjsDeTeste(await r.json())) throw new Error('resposta sem cnpjs');
     return true;
@@ -1036,6 +1043,8 @@ async function carregaCnpjsDeTeste() {
     if (fimDeSessao(e)) throw e;
     console.warn('[lobby] lista de CNPJs de teste indisponível.', e);
     return false;
+  } finally {
+    clearTimeout(prazo);
   }
 }
 // O primeiro CNPJ de teste em qualquer valor (texto ou número) dos objetos
