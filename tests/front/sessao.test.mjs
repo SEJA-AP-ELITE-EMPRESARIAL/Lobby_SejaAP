@@ -651,9 +651,40 @@ test('o pré-cadastro nunca lança, nem com o fetch quebrando de jeito estranho'
   const l = lobby(() => { throw new Error('qualquer coisa'); });
   l.iniciaSessao(LOGIN_OK);
   assert.equal(await l.enviaPreCadastroEliteens(PRE_CADASTRO, COMPROVANTE, l.sessaoLobby.geracao, esperas()), 'nao_gravado');
+  // O corpo que não se lê é como a rede: tenta de novo, e desiste no fim.
   const json = lobby(() => ({ ok: true, status: 201, json: () => { throw new Error('json quebrado'); } }));
   json.iniciaSessao(LOGIN_OK);
   assert.equal(await json.enviaPreCadastroEliteens(PRE_CADASTRO, COMPROVANTE, json.sessaoLobby.geracao, esperas()), 'nao_gravado');
+  assert.equal(json.fetch.chamadas.length, 3);
+});
+
+test('o prazo do pré-cadastro vale até o fim da leitura do corpo', async () => {
+  // A resposta chega, e o corpo não termina: o prazo aborta a leitura, e a
+  // tela não fica presa em "Registrando no Eliteens…".
+  const originais = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
+  const prazos = [];
+  globalThis.setTimeout = (fn) => { prazos.push(fn); return prazos.length; };
+  globalThis.clearTimeout = () => {};
+  try {
+    let segunda = false;
+    const l = lobby((url, init) => {
+      if (segunda) return resposta(201, { situacao: 'enviado' });
+      segunda = true;
+      return { ok: true, status: 201, json: () => new Promise((_, falha) => {
+        init.signal.addEventListener('abort', () => falha(new Error('abortado')));
+      }) };
+    });
+    l.iniciaSessao(LOGIN_OK);
+    const vai = l.enviaPreCadastroEliteens(PRE_CADASTRO, COMPROVANTE, l.sessaoLobby.geracao, esperas());
+    await new Promise((ok) => originais.setTimeout(ok, 10));
+    assert.equal(prazos.length, 1, 'o prazo foi armado');
+    prazos[0]();
+    assert.equal(await vai, 'enviado', 'abortada a leitura, tentou de novo');
+    assert.equal(l.fetch.chamadas.length, 2);
+  } finally {
+    globalThis.setTimeout = originais.setTimeout;
+    globalThis.clearTimeout = originais.clearTimeout;
+  }
 });
 
 // ----- o modal do gerente ----------------------------------------------------

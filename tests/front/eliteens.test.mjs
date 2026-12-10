@@ -600,6 +600,8 @@ test('a tela de sucesso diz "Venda enviada!" e só mostra a linha do pré-cadast
   assert.ok(html.includes("'O cadastro no Eliteens não foi registrado: avise a coordenação.'"));
   assert.ok(html.includes("'A venda ficou para conferência, e o cadastro no Eliteens não foi feito: avise a coordenação.'"));
   assert.ok(html.includes("isEliteens && ['pendente', 'recusado', 'nao_gravado', 'bloqueada'].includes(s.eltPreCadastro)"));
+  // Sair com ele a caminho pede confirmação (a resposta se perderia).
+  assert.ok(html.includes("if (s.screen === 'success' && s.eltPreCadastro === 'enviando'"));
   // Enquanto o pré-cadastro vai (`enviando`), o "Novo cadastro" espera, para o aviso não se perder.
   assert.ok(html.includes("isEliteens && s.eltPreCadastro === 'enviando'\n                ? <button className=\"btn-prim\" disabled data-pre-cadastro-enviando>"));
   // A venda em branco começa sem pré-cadastro (o `restart` também a usa).

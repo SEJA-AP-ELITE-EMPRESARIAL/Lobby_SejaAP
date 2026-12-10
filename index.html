@@ -700,7 +700,8 @@ function criaEnviaEsta(atendimento, vendaNoAr) {
 // derruba a sessão nem tira o consultor da tela de sucesso. `geracao` é a da
 // sessão do "Finalizar": outra sessão (outra pessoa) não manda o pré-cadastro
 // em nome dela. Rede e 5xx do Lobby repetem (`ELITEENS_PRE_CADASTRO_ESPERAS_MS`):
-// a rota não grava nem envia duas vezes o mesmo protocolo. 4xx não repete.
+// a rota não grava nem envia duas vezes o mesmo protocolo. 4xx não repete. O
+// prazo vale até o fim da leitura da resposta.
 const ELITEENS_PRE_CADASTRO_ROTA = '/api/venda/eliteens/pre-cadastro';
 const ELITEENS_PRE_CADASTRO_ESPERAS_MS = [1000, 3000];
 // O backend espera o Eliteens por 5 s; mais que isto é rede ruim.
@@ -716,6 +717,7 @@ async function enviaPreCadastroEliteens(preCadastro, comprovante, geracao = sess
       const controle = typeof AbortController === 'function' ? new AbortController() : null;
       const prazo = controle ? setTimeout(() => controle.abort(), ELITEENS_PRE_CADASTRO_TEMPO_MAXIMO_MS) : null;
       let r = null;
+      let d = null;
       try {
         r = await fetch(ELITEENS_PRE_CADASTRO_ROTA, {
           method: 'POST',
@@ -724,13 +726,16 @@ async function enviaPreCadastroEliteens(preCadastro, comprovante, geracao = sess
           cache: 'no-store',
           ...(controle ? { signal: controle.signal } : {}),
         });
+        // A leitura do corpo fica dentro do prazo: um corpo que não termina não
+        // segura a tela. Corpo que não se lê é como a rede: tenta de novo (a
+        // rota não grava nem envia duas vezes).
+        if (r.ok) d = await r.json();
       } catch {
         r = null;
       } finally {
         clearTimeout(prazo);
       }
       if (r && r.ok) {
-        const d = await r.json().catch(() => null);
         if (d && d.situacao === 'enviado') return 'enviado';
         if (d && d.situacao === 'pendente_envio') return 'pendente';
         return d && d.situacao === 'erro' ? 'recusado' : 'nao_gravado';
@@ -5200,6 +5205,10 @@ function App({ motivoAoAbrir }) {
       ? `A venda ${vendaNoAr.current} já saiu para o n8n e a resposta ainda não chegou. Saindo agora você não vê o resultado: confira antes de refazê-la. Sair mesmo assim?`
       : 'Sair agora descarta a venda em andamento. Sair mesmo assim?';
     if (s.screen === 'flow' && !window.confirm(aviso)) return;
+    // O pré-cadastro do Eliteens a caminho (TSK-1850): saindo, a resposta (e o
+    // aviso de avisar a coordenação, se for o caso) se perde.
+    if (s.screen === 'success' && s.eltPreCadastro === 'enviando'
+      && !window.confirm(`O cadastro no Eliteens da venda ${s.protocol} ainda está sendo registrado. Saindo agora você não vê se ele foi: se sair, avise a coordenação com esse número. Sair mesmo assim?`)) return;
     encerraSessao();
     restart();
     donoDoAtendimento.current = null;
