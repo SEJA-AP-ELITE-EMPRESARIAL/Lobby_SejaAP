@@ -364,15 +364,30 @@ def tentar_enviar(pre, teto=TETO_DE_TENTATIVAS):
     return resultado
 
 
-def fila_do_reenvio(incluir_erros=False, teto=TETO_DE_TENTATIVAS, agora=None):
+# O `ultimo_erro` do dado que o Eliteens recusou (o `_motivo_da_recusa` do
+# cliente): reenviar não muda nada, e o aluno vai à mão.
+RECUSAS_DE_DADO = ("HTTP 400", "HTTP 413")
+
+
+def fila_do_reenvio(incluir_erros=False, teto=TETO_DE_TENTATIVAS, agora=None, protocolos=None):
     """O que o reenvio tenta, do mais antigo ao mais novo: os pendentes abaixo do
-    teto e, com `incluir_erros`, também os `erro` (uma tentativa cada, por pedido
-    de quem corrigiu a configuração). A linha recém-criada fica de fora
-    (`ESPERA_DO_REENVIO`): a rota pode estar tentando agora."""
+    teto e, com `incluir_erros`, também os `erro` de configuração (a chave, a
+    URL, o teto: uma tentativa cada, por pedido de quem corrigiu). Os `erro` de
+    DADO (400, 413) não entram: a coordenação os cadastra à mão, e um reenvio
+    depois poderia criar o aluno de novo lá. Com `protocolos`, só esses (o que
+    não foi enviado, de qualquer tipo): é a escolha explícita de quem opera. A
+    linha recém-criada fica de fora (`ESPERA_DO_REENVIO`): a rota pode estar
+    tentando agora."""
     agora = agora or timezone.now()
-    filtro = Q(situacao=Situacao.PENDENTE_ENVIO, tentativas__lt=teto)
-    if incluir_erros:
-        filtro |= Q(situacao=Situacao.ERRO)
+    if protocolos:
+        filtro = Q(protocolo__in=protocolos) & ~Q(situacao=Situacao.ENVIADO)
+    else:
+        filtro = Q(situacao=Situacao.PENDENTE_ENVIO, tentativas__lt=teto)
+        if incluir_erros:
+            erros = Q(situacao=Situacao.ERRO)
+            for prefixo in RECUSAS_DE_DADO:
+                erros &= ~Q(ultimo_erro__startswith=prefixo)
+            filtro |= erros
     return (
         PreCadastroEliteens.objects.filter(filtro, criado_em__lte=agora - ESPERA_DO_REENVIO)
         .order_by("criado_em", "pk")

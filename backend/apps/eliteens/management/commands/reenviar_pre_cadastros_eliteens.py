@@ -2,7 +2,8 @@
 Reenvia ao Eliteens os pré-cadastros que ficaram pendentes (TSK-1850).
 
     python manage.py reenviar_pre_cadastros_eliteens                  # os pendentes
-    python manage.py reenviar_pre_cadastros_eliteens --incluir-erros  # e os `erro`
+    python manage.py reenviar_pre_cadastros_eliteens --incluir-erros  # e os `erro` de configuração
+    python manage.py reenviar_pre_cadastros_eliteens --protocolo ELT-…  # só este (repetível)
     python manage.py reenviar_pre_cadastros_eliteens --listar         # só mostra
 
 Roda pelo cron do host (a linha está no RUNBOOK): uma passada, e sai. Tenta os
@@ -12,8 +13,10 @@ Roda pelo cron do host (a linha está no RUNBOOK): uma passada, e sai. Tenta os
 rota pode estar tentando agora.
 
 `--incluir-erros` é para DEPOIS de corrigir o que fez o Eliteens recusar (a
-chave trocada que deu 401, por exemplo): os `erro` ganham uma tentativa cada.
-Não vai no cron: um 400 de validação continuaria 400.
+chave trocada que deu 401, por exemplo): os `erro` de configuração ganham uma
+tentativa cada. Os de DADO (400, 413) ficam de fora: a coordenação os cadastra
+à mão. Não vai no cron. `--protocolo` escolhe as linhas pelo número (qualquer
+uma ainda não enviada, inclusive um 400 que o Eliteens passou a aceitar).
 
 Sem `ELITEENS_URL` ou `ELITEENS_INTEGRACAO_CHAVE` no ambiente, não tenta nada,
 avisa e sai com 0: o pendente espera a configuração.
@@ -45,6 +48,13 @@ class Command(BaseCommand):
             help="Também os `erro` (uma tentativa cada), depois de corrigir a configuração.",
         )
         parser.add_argument(
+            "--protocolo",
+            action="append",
+            dest="protocolos",
+            metavar="ELT-…",
+            help="Só esta venda (repita para mais de uma), mesmo com erro de dado.",
+        )
+        parser.add_argument(
             "--teto",
             type=int,
             default=servicos.TETO_DE_TENTATIVAS,
@@ -56,7 +66,8 @@ class Command(BaseCommand):
             help="Só lista os pendentes de envio e os com erro, sem enviar nada.",
         )
 
-    def handle(self, *args, incluir_erros=False, teto=servicos.TETO_DE_TENTATIVAS, listar=False, **opcoes):
+    def handle(self, *args, incluir_erros=False, teto=servicos.TETO_DE_TENTATIVAS, listar=False, protocolos=None,
+               **opcoes):
         if teto < 1:
             raise CommandError("--teto precisa ser pelo menos 1.")
         if listar:
@@ -74,10 +85,15 @@ class Command(BaseCommand):
             return
 
         contagem = {Situacao.ENVIADO: 0, Situacao.PENDENTE_ENVIO: 0, Situacao.ERRO: 0}
-        for pre in servicos.fila_do_reenvio(incluir_erros=incluir_erros, teto=teto).iterator():
+        tentados = set()
+        fila = servicos.fila_do_reenvio(incluir_erros=incluir_erros, teto=teto, protocolos=protocolos)
+        for pre in fila.iterator():
+            tentados.add(pre.protocolo)
             servicos.tentar_enviar(pre, teto=teto)
             contagem[pre.situacao] += 1
             self.stdout.write(f"{pre.protocolo}: {pre.situacao} ({pre.tentativas} tentativa(s)) {pre.ultimo_erro}".rstrip())
+        for protocolo in sorted(set(protocolos or ()) - tentados):
+            self.stderr.write(f"{protocolo}: não tentado (não existe, já foi enviado, ou foi criado há menos de 2 min).")
         resumo = (
             f"Reenvio do Eliteens: {contagem[Situacao.ENVIADO]} enviado(s), "
             f"{contagem[Situacao.PENDENTE_ENVIO]} ainda pendente(s), {contagem[Situacao.ERRO]} com erro."

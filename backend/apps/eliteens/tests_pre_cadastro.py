@@ -535,6 +535,29 @@ class ReenvioTest(Base):
         self.assertEqual(len(self.recebidas), 2)
         self.assertIn(f"{PROTOCOLO}: enviado", saida)
 
+    def test_incluir_erros_deixa_de_fora_o_erro_de_dado_e_o_protocolo_o_escolhe(self):
+        """O 400 a coordenação cadastra à mão: o `--incluir-erros` de outro caso
+        não o manda de novo. Só pelo número, de propósito."""
+        outro = "ELT-261210300002"
+        with self.assertLogs("apps.eliteens", level="ERROR"):
+            self.registra_com(400, {"erro": "dados_invalidos", "mensagem": "x", "campos": {"aluno.nascimento": "x"}})
+            self.registra_com(413, {"erro": "corpo_grande", "mensagem": "x"}, protocolo="ELT-261210300003")
+            with override_settings(ELITEENS_INTEGRACAO_CHAVE="chave-trocada-por-engano-0123456789abcdef"):
+                self.registra_com(None, None, protocolo=outro)
+        self.envelhece()
+        self.assertEqual(PreCadastroEliteens.objects.filter(situacao=Situacao.ERRO).count(), 3)
+
+        saida, _ = self.reenvia("--incluir-erros")
+        self.assertEqual([r["corpo"]["numero_venda"] for r in self.recebidas[3:]], [outro])
+        self.assertIn("1 enviado(s), 0 ainda pendente(s), 0 com erro", saida)
+        self.assertEqual(PreCadastroEliteens.objects.get(protocolo=PROTOCOLO).situacao, Situacao.ERRO)
+
+        saida, erros = self.reenvia("--protocolo", PROTOCOLO, "--protocolo", outro, "--protocolo", "ELT-261210399999")
+        self.assertEqual([r["corpo"]["numero_venda"] for r in self.recebidas[4:]], [PROTOCOLO])
+        self.assertEqual(PreCadastroEliteens.objects.get(protocolo=PROTOCOLO).situacao, Situacao.ENVIADO)
+        self.assertIn(f"{outro}: não tentado", erros)
+        self.assertIn("ELT-261210399999: não tentado", erros)
+
     def test_a_linha_recem_criada_fica_para_o_proximo(self):
         with self.assertLogs("apps.eliteens", level="WARNING"):
             self.registra_com(503, {"erro": "x", "mensagem": "x"})

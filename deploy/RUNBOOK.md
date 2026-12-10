@@ -604,11 +604,12 @@ contrato. Antes de cadastrar à mão, a coordenação confere o motivo no
     dia. Com ele de volta, `--incluir-erros`. Se a última foi `HTTP 200 sem o
     id do contrato`, quem respondeu talvez nem seja o Eliteens: confira a
     `ELITEENS_URL` antes.
-- **Dado, vai à mão (o `--incluir-erros` não resolve):** `HTTP 400
-  dados_invalidos: <campos>` (um e-mail, a idade) e `HTTP 413 corpo_grande`.
-  A coordenação cadastra o aluno à mão no Eliteens; a linha fica como
-  registro. Se o `--incluir-erros` rodar depois, o Eliteens a recusa de novo
-  (o mesmo dado), sem criar nada.
+- **Dado, vai à mão:** `HTTP 400 dados_invalidos: <campos>` (um e-mail, a
+  idade) e `HTTP 413 corpo_grande`. A coordenação cadastra o aluno à mão no
+  Eliteens; a linha fica como registro. O `--incluir-erros` **não** a manda de
+  novo (deixa de fora os 400 e 413). Se um dia for o caso de mandar uma delas
+  (o Eliteens passou a aceitar, e ninguém a cadastrou à mão), só pelo número:
+  `reenviar_pre_cadastros_eliteens --protocolo ELT-…` (repetível).
 
 **A venda que o n8n bloqueou** (o ramo *Bloquear* do
 [N8N-VALIDACAO](N8N-VALIDACAO.md), que responde 200 com `received: false`)
