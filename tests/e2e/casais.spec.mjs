@@ -289,6 +289,8 @@ test('PJ ativa no Conecta: R$ 35.000,00 travado, o que falta em cada etapa, o en
     fluxo: 'casais', categoria_id: 'produtos', produto_id: 'casais-alta-performance', negociado: false,
     valor_total: 35000, valor_mensal: null, entrada: 35000, cronograma: [], protocolo: contrato,
     casais: { tipo_pessoa: 'PJ', documento: ATIVO, tabela: 'elite', elite_conferido_no_conecta: true },
+    // Não assinado (TSK-1846): só para o servidor recusar a venda com CNPJ de teste.
+    cnpj: ATIVO.replace(/\D/g, ''),
   });
   // O comprovante reusou a resposta guardada: o Conecta foi perguntado uma vez.
   expect(await perguntasAoConecta(request)).toHaveLength(1);
