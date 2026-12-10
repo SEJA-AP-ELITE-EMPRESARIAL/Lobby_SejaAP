@@ -612,10 +612,20 @@ contrato. Antes de cadastrar à mão, a coordenação confere o motivo no
 
 **A venda que o n8n bloqueou** (o ramo *Bloquear* do
 [N8N-VALIDACAO](N8N-VALIDACAO.md), que responde 200 com `received: false`)
-não manda o pré-cadastro: a tela mostra "Venda enviada!" como antes, sem
-linha, e o Lobby não guarda nada dela. Se a investigação liberar a venda, o
-aluno não está no Eliteens: a coordenação o cadastra à mão (ou a venda é
-refeita no Lobby).
+não manda o pré-cadastro: a tela mostra "Venda enviada!" (o título é comum
+aos fluxos) com a linha "A venda ficou para conferência, e o cadastro no
+Eliteens não foi feito: avise a coordenação.", e o Lobby não guarda nada dela.
+Se a investigação liberar a venda, o aluno não está no Eliteens: a coordenação
+o cadastra à mão (ou a venda é refeita no Lobby).
+
+**WARNING `não passou pela validação do n8n`** no log: o pré-cadastro chegou
+com um comprovante que o n8n não validou (o `/api/venda/validar`). Ou o n8n
+deixou a venda passar sem a validação (o Lobby fora na hora, a saída
+*Conferir*), ou alguém com sessão chamou a rota sem mandar a venda. A linha foi
+gravada e enviada mesmo assim (o contrato pede só o comprovante assinado, do
+Eliteens e do mesmo número): confira no n8n se a venda com aquele protocolo
+existe e avise a coordenação se não existir. Se aparecer em **toda** venda, o
+fluxo do n8n não está validando antes de responder.
 
 **Outra venda com o mesmo número** (ERROR `outra venda com o mesmo número` no
 log, e a tela mostrou "não foi registrado: avise a coordenação"): duas vendas
