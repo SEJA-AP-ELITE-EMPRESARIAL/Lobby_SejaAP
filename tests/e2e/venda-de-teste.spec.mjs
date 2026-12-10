@@ -11,7 +11,8 @@
  * O "Como confirmo" da tarefa, passo a passo:
  * 1. Elite com 11.111.111/1000-00 até o "Finalizar cadastro": nenhuma chamada ao
  *    n8n, e a tela mostra "Venda de TESTE: nada foi enviado" e o payload;
- * 2. o mesmo na APN e no Casais (este pergunta ao Conecta, como sempre);
+ * 2. o mesmo na APN e no Casais (este pergunta ao Conecta, como sempre), e no
+ *    DH e no DH - Avaliação (o lobby-dh e o webhook da avaliação);
  * 3. 44.444.444/4000-00 (inválido, fora da lista) é recusado, como hoje;
  * 4. 22.222.222/2000-00 preenche "Empresa Teste 2" sem chamar o brasilapi-cnpj;
  * 5. o /api/venda/validar, com o token do n8n e o bloco da venda de teste, recusa.
@@ -60,6 +61,29 @@ function rotasDeVenda(page) {
   return chamadas;
 }
 
+/**
+ * A base do e2e não tem o DH - Avaliação (ele nasceu em produção, pelo /admin, e
+ * a migration 0012 só o renomeia): a resposta do catálogo ganha um, copiado do
+ * produto do DH. A venda de teste nem pede o comprovante, então o backend não
+ * precisa conhecê-lo.
+ */
+async function comDhAvaliacao(page) {
+  await page.route('**/api/catalogo', async (route) => {
+    const resposta = await route.fetch();
+    const corpo = await resposta.json();
+    const pilha = [corpo];
+    while (pilha.length) {
+      const v = pilha.pop();
+      if (Array.isArray(v)) {
+        const dh = v.find((p) => p && p.flow === 'dh');
+        if (dh) v.push({ ...dh, id: 'avaliacoes', name: 'DH - Avaliação', sigla: 'LBA', flow: 'dh_avaliacao' });
+        pilha.push(...v);
+      } else if (v && typeof v === 'object') pilha.push(...Object.values(v));
+    }
+    await route.fulfill({ response: resposta, json: corpo });
+  });
+}
+
 const categoria = (page, nome) => page.locator('button.cat-card').filter({ has: page.getByText(nome, { exact: true }) });
 
 async function entrar(page) {
@@ -73,6 +97,8 @@ async function entrar(page) {
 const continuar = (page) => page.getByRole('button', { name: /Continuar/ }).click();
 const etapa = (page, titulo) => expect(page.getByRole('heading', { name: titulo, exact: true })).toBeVisible();
 const finalizar = (page) => page.getByRole('button', { name: /Finalizar cadastro/ });
+// O DH (Recrutamento e Seleção) termina em "Enviar formulário".
+const enviarFormulario = (page) => page.getByRole('button', { name: /Enviar formulário/ });
 const aviso = (page) => page.locator('[data-aviso-venda-de-teste]');
 
 /** A tela da venda de teste: o título, o CNPJ e o payload que teria saído. */
@@ -240,5 +266,86 @@ test('Casais com 33.333.333/3000-00: o Conecta é perguntado como sempre, e nada
   expect(venda).toEqual([]);
 
   // 5. Pelo `casais.documento`, também.
+  expect((await validar(request, payload.comprovante_valores)).motivo).toBe('valores_invalidos');
+});
+
+test('DH (Recrutamento e Seleção) com 11.111.111/1000-00: nada vai ao lobby-dh', async ({ page, request }) => {
+  const n8n = await n8nBloqueado(page);
+  const venda = rotasDeVenda(page);
+  await entrar(page);
+  await categoria(page, 'Produtos').click();
+  await page.locator('button.prod-row', { hasText: 'Recrutamento e Seleção' }).click();
+  await continuar(page);
+  await etapa(page, 'Dados da contratante');
+
+  await page.getByPlaceholder('00.000.000/0000-00').fill(TESTE_1);
+  await page.getByRole('button', { name: /Validar CNPJ/ }).click();
+  await expect(page.getByPlaceholder('Razão social da contratante')).toHaveValue('Empresa Teste 1');
+  await expect(aviso(page)).toBeVisible();
+  await page.getByPlaceholder('Rua, avenida…').fill('Rua das Acácias');
+  await page.getByPlaceholder('000', { exact: true }).fill('210');
+  await page.getByPlaceholder('Bairro', { exact: true }).fill('Centro');
+  await page.getByPlaceholder('Cidade', { exact: true }).fill('Florianópolis');
+  await page.getByPlaceholder('Quem assina pela empresa').fill('Helena Duarte Vasconcelos');
+  await page.getByPlaceholder('000.000.000-00').fill('294.199.881-04');
+  await page.getByPlaceholder('email@empresa.com.br').fill('helena@exemplo.invalid');
+  await continuar(page);
+
+  await etapa(page, 'Quadro comercial');
+  await page.getByPlaceholder('Ex.: Analista comercial').fill('Analista comercial');
+  await page.getByPlaceholder('0,00').first().fill('500000');
+  await page.locator('input[type=date]').first().fill(VENCIMENTO);
+  await continuar(page);
+  await expect(aviso(page)).toBeVisible();
+  await enviarFormulario(page).click();
+
+  const payload = await confereVendaDeTeste(page, TESTE_1);
+  expect(payload.comprovante_valores.fluxo).toBe('dh');
+  await page.screenshot({ path: PRINTS + '55-teste-dh-nada-enviado.png' });
+  expect(n8n).toEqual([]);
+  expect(venda).toEqual([]);
+  expect((await validar(request, payload.comprovante_valores)).motivo).toBe('valores_invalidos');
+});
+
+test('DH - Avaliação (PJ) com 22.222.222/2000-00: nada vai ao webhook da avaliação', async ({ page, request }) => {
+  const n8n = await n8nBloqueado(page);
+  const venda = rotasDeVenda(page);
+  await comDhAvaliacao(page);
+  await entrar(page);
+  await categoria(page, 'Produtos').click();
+  await page.locator('button.prod-row', { hasText: 'DH - Avaliação' }).click();
+  await continuar(page);
+  await etapa(page, 'Dados do contratante');
+
+  await page.getByPlaceholder('00.000.000/0000-00').fill(TESTE_2);
+  await page.getByRole('button', { name: /Validar CNPJ/ }).click();
+  await expect(page.getByPlaceholder('Nome registrado da empresa')).toHaveValue('Empresa Teste 2');
+  await expect(aviso(page)).toBeVisible();
+  await page.getByPlaceholder('financeiro@empresa.com.br').fill('financeiro@exemplo.invalid');
+  await page.getByPlaceholder('00000-000', { exact: true }).fill('88010400');
+  await page.getByPlaceholder('Rua, avenida, etc.', { exact: true }).fill('Rua das Acácias');
+  await page.getByPlaceholder('123', { exact: true }).fill('210');
+  await page.getByPlaceholder('Bairro', { exact: true }).fill('Centro');
+  await page.getByPlaceholder('Cidade', { exact: true }).fill('Florianópolis');
+  await page.getByPlaceholder('SP', { exact: true }).fill('SC');
+  await page.getByPlaceholder('Quem assina pela empresa').fill('Otávio Brandão Lacerda');
+  await page.getByPlaceholder('000.000.000-00').fill('450.490.714-37');
+  await page.getByPlaceholder('nome@empresa.com.br').fill('otavio@exemplo.invalid');
+  await continuar(page);
+
+  await etapa(page, 'Itens');
+  await page.locator('#qtd-relatorio').fill('1');
+  await continuar(page);
+  await etapa(page, 'Pagamento');
+  await page.getByRole('button', { name: /Boleto/ }).click();
+  await page.locator('#aval-data').fill(VENCIMENTO);
+  await continuar(page);
+  await finalizar(page).click();
+
+  const payload = await confereVendaDeTeste(page, TESTE_2);
+  expect(payload.comprovante_valores.fluxo).toBe('dh_avaliacao');
+  await page.screenshot({ path: PRINTS + '56-teste-dh-avaliacao-nada-enviado.png' });
+  expect(n8n).toEqual([]);
+  expect(venda).toEqual([]);
   expect((await validar(request, payload.comprovante_valores)).motivo).toBe('valores_invalidos');
 });
