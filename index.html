@@ -763,10 +763,11 @@ function textoDoSinal(texto, maximo) {
 // O texto da tela, como o painel mostra: "módulo · tela". O módulo é onde a
 // pessoa está vendendo (a categoria do catálogo: "Elite", "APN", "Produtos"), ou
 // "Lobby" na grade de categorias; a tela é a etapa do stepper, com o produto
-// quando já há um. Só rótulos do catálogo e das etapas: nada do cliente.
-function telaDaPresenca({ tela, categoria, etapa, produto, autorizando }) {
+// quando já há um. Só rótulos do catálogo e das etapas: nada do cliente. A venda
+// com CNPJ de teste (TSK-1846) não foi enviada: o fim dela é "Venda de teste".
+function telaDaPresenca({ tela, categoria, etapa, produto, autorizando, deTeste }) {
   if (tela === 'lobby' || !categoria) return { modulo: 'Lobby', tela: 'Categorias' };
-  const onde = tela === 'success' ? 'Venda enviada'
+  const onde = tela === 'success' ? (deTeste ? 'Venda de teste' : 'Venda enviada')
     : autorizando ? 'Autorização de negociação'
       : (etapa || 'Venda');
   return {
@@ -5237,6 +5238,7 @@ function App({ motivoAoAbrir }) {
     ? telaDaPresenca({
       tela: s.screen, categoria: cat && cat.name, etapa: steps[s.step],
       produto: product && product.name, autorizando: !!s.pedindoAutorizacao,
+      deTeste: s.response instanceof VendaDeTeste,
     })
     : null;
   useEffect(() => { sinalDePresenca.em(presenca); }, [presenca && presenca.modulo, presenca && presenca.tela]);
