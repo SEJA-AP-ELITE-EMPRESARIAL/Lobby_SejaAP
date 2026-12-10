@@ -487,7 +487,9 @@ Casais — Produto → Contratante → Participante → Turma → Pagamento → 
     telefone e endereço. Nacionalidade, estado civil, profissão e RG não
     aparecem. **Não há conferência do Elite no Conecta** (a do Casais): o
     Eliteens não pergunta nada ao Conecta. CNPJ, razão social e endereço são os
-    campos do Elite, do DH e do Casais.
+    campos do Elite, do DH e do Casais. A consulta do CNPJ que chega depois de
+    o consultor trocar para pessoa física fica de fora: não passa por cima do
+    endereço digitado para a PF.
 - **Participante:** o jovem — nome, nacionalidade (abre "brasileira"), data de
   nascimento (a tela mostra a idade; não pode ser depois de hoje), RG
   (opcional), CPF (na PF, não pode ser o do contratante), e-mail e telefone. A

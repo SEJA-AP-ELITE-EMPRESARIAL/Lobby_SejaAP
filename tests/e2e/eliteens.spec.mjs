@@ -42,7 +42,8 @@
  * 01/12 00h01, com um redesenho da tela no meio): o Finalizar para, mostra a
  * turma e o número novos, e o segundo envio leva os dois; num aparelho em Manaus
  * só o mês de Brasília vira (o dia do aparelho, o do número, não), e o Finalizar
- * para só pela turma.
+ * para só pela turma. E a consulta do CNPJ que chega depois de o consultor
+ * trocar para pessoa física não passa por cima do endereço da PF.
  *
  * Pessoas, CPFs, CNPJs e e-mails são inventados (CPF e CNPJ de dígito válido,
  * e-mail em exemplo.invalid). Os prints vão para tests/e2e/prints-da-rodada/
@@ -881,6 +882,47 @@ test('aparelho em Manaus: o mês de Brasília vira e o dia do aparelho não; o F
   } finally {
     await contexto.close();
   }
+});
+
+test('a resposta do CNPJ que chega depois de trocar para pessoa física não passa por cima do endereço da PF', async ({ page, request }) => {
+  await n8nFalso(page);
+  // A consulta do CNPJ fica presa aqui até o teste soltar; o resto segue para o
+  // n8n falso. A rota registrada por último é a que responde primeiro.
+  let soltar;
+  const solta = new Promise((ok) => { soltar = ok; });
+  await page.route('https://n8n.sejaap.com.br/webhook/brasilapi-cnpj', async (route) => {
+    if (route.request().method() === 'POST') await solta;
+    return route.fallback();
+  });
+  await entrar(page);
+  await abrirEliteens(page);
+
+  // Empresa: o consultor valida o CNPJ e, com a consulta no ar, passa para
+  // pessoa física e digita o endereço dela.
+  await page.locator('#elt-cnpj').fill(CNPJ);
+  await page.getByRole('button', { name: /Validar CNPJ/ }).click();
+  await expect(page.getByRole('button', { name: /Buscando/ })).toBeVisible();
+  await tipoPessoa(page, 'PF').click();
+  await page.locator('#elt-logradouro').fill('Rua das Acácias');
+  await page.locator('#elt-numero').fill('210');
+  await page.locator('#elt-bairro').fill('Centro');
+  await page.locator('#elt-cidade').fill('Palhoça');
+  await page.locator('#elt-uf').fill('SC');
+
+  // A resposta da empresa chega agora: fica de fora.
+  const resposta = page.waitForEvent('requestfinished', (r) => r.url().includes('/webhook/brasilapi-cnpj'));
+  soltar();
+  await resposta;
+  await page.waitForTimeout(500);
+  await expect(page.locator('#elt-logradouro')).toHaveValue('Rua das Acácias');
+  await expect(page.locator('#elt-numero')).toHaveValue('210');
+  await expect(page.locator('#elt-cidade')).toHaveValue('Palhoça');
+  // De volta à empresa, a busca não ficou presa no "Buscando…", e a razão
+  // social não veio: dá para validar de novo.
+  await tipoPessoa(page, 'PJ').click();
+  await expect(page.getByRole('button', { name: /Validar CNPJ/ })).toBeEnabled();
+  await expect(page.locator('#elt-razao')).toHaveValue('');
+  expect(await perguntasAoConecta(request)).toEqual([]);
 });
 
 test('a resposta do CEP antigo não passa por cima do endereço do CEP novo', async ({ page }) => {

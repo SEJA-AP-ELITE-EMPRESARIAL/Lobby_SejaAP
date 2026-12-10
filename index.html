@@ -3691,11 +3691,17 @@ function App({ motivoAoAbrir }) {
   // muda com uma busca no ar (redigitado, ou trocado pelo do participante) não
   // recebe a razão social e o endereço do anterior. Por isso o CNPJ dado não
   // espera a busca no ar: a dele é outra.
+  //
+  // No Eliteens (TSK-1848), o contratante que virou pessoa física com a busca
+  // no ar também não recebe a resposta: o endereço que o consultor já digitou
+  // para a PF não vira o da empresa. A busca só sai do "Buscando…".
   const validateCnpj = async (cnpjDado) => {
     const dado = typeof cnpjDado === 'string';
     const cnpj = dado ? cnpjDado : s.cnpj;
     if (!isCNPJ(cnpj) || (!dado && s.cnpjStatus === 'loading')) { if (!isCNPJ(cnpj)) patch({ cnpjStatus: 'error', cnpjErr: 'CNPJ inválido' }); return; }
     const aindaEle = (d) => onlyDigits(d.cnpj) === onlyDigits(cnpj);
+    const doEliteens = isEliteens;
+    const virouPf = (d) => doEliteens && d.eltTipoPessoa === 'PF';
     patch({ cnpjStatus: 'loading', cnpjErr: '' });
     const geracao = sessaoLobby.geracao;
     try {
@@ -3703,7 +3709,7 @@ function App({ motivoAoAbrir }) {
       const r = await fetchCnpj(cnpj);
       // A resposta de uma sessão que já acabou não preenche a tela de ninguém.
       if (geracao !== sessaoLobby.geracao) return;
-      patch((d) => (!aindaEle(d) ? {} : {
+      patch((d) => (!aindaEle(d) ? {} : virouPf(d) ? { cnpjStatus: 'idle', cnpjErr: '' } : {
         cnpjStatus: 'done',
         razaoSocial: r.razaoSocial || d.razaoSocial,
         inscricaoEstadual: r.inscricaoEstadual || d.inscricaoEstadual,
@@ -3715,7 +3721,8 @@ function App({ motivoAoAbrir }) {
       // "Buscando…", e a resposta não preenche a tela de ninguém.
       if (fimDeSessao(e) || geracao !== sessaoLobby.geracao) return;
       // Permite preenchimento manual mesmo se a consulta falhar.
-      patch((d) => (!aindaEle(d) ? {} : { cnpjStatus: 'manual', cnpjErr: 'Não foi possível consultar. Preencha manualmente.' }));
+      patch((d) => (!aindaEle(d) ? {} : virouPf(d) ? { cnpjStatus: 'idle', cnpjErr: '' }
+        : { cnpjStatus: 'manual', cnpjErr: 'Não foi possível consultar. Preencha manualmente.' }));
     }
   };
 
