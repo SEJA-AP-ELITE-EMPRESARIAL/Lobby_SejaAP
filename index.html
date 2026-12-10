@@ -237,12 +237,12 @@ const CASAIS_MAX_PARCELAS_CARTAO = 12;
 // demais: o payload é outro, e segue o JSON combinado com o n8n (ver
 // `payloadDoEliteens` e o README). Mesma exigência de CORS dos demais.
 //
-// VAZIA de propósito nesta entrega (decisão do dono, 09/12/2026): o fluxo abre e
-// preenche, mas o "Finalizar" trava no Resumo com o aviso, a mesma regra da APN,
-// do DH, do DH - Avaliação e do Casais. Quando o n8n passar o endereço, ele entra
-// aqui; antes de publicar, a preflight tem de dar 204 com POST e a origem do
-// lobby (o comando está no README).
-const ELITEENS_SEND_WEBHOOK_URL = '';
+// Ligado na TSK-1850 (10/12/2026). A preflight foi conferida no mesmo dia: 204,
+// com a origem do lobby, POST e o content-type liberados. Depois do sucesso, o
+// pré-cadastro do aluno vai ao Eliteens pelo backend do Lobby
+// (`enviaPreCadastroEliteens`). Vazia, o "Finalizar" trava no Resumo com o
+// aviso, a mesma regra da APN, do DH, do DH - Avaliação e do Casais.
+const ELITEENS_SEND_WEBHOOK_URL = 'https://n8n.sejaap.com.br/webhook/onboarding-cliente-eliteens';
 // Parcelamento do Eliteens: boleto parcelado (2 a 12×) e cartão (até 12×).
 const ELITEENS_MAX_PARCELAS = 12;
 // Cobrança Pix da entrada (EasyFlow), em 2 endpoints:
@@ -676,6 +676,67 @@ function criaEnviaEsta(atendimento, vendaNoAr) {
       if (vendaNoAr.current === protocolo) vendaNoAr.current = null;
     }
   };
+}
+
+// O pré-cadastro do aluno no Eliteens (TSK-1850), DEPOIS do sucesso da venda no
+// n8n: o `preCadastroDoEliteens` e o comprovante da venda vão ao backend do
+// Lobby, que confere o comprovante (desta venda, do Eliteens, assinado por ele),
+// monta o corpo, GRAVA e o manda ao Eliteens. O navegador nunca fala com o
+// Eliteens, e a chave de lá nunca chega aqui. A venda já foi: nada daqui a
+// desfaz, trava ou manda de novo ao n8n.
+//
+// Devolve, sem nunca lançar:
+// - 'enviado': o Eliteens recebeu;
+// - 'pendente': o Lobby gravou, e o Eliteens não recebeu (fora do ar, ou
+//   recusou): o reenvio do backend cuida (o cron do RUNBOOK);
+// - 'nao_gravado': o Lobby não gravou — sem comprovante (o backend fora na
+//   hora da venda), o Lobby sem responder, a sessão que caiu ou trocou. Aí
+//   ninguém reenvia, e a tela pede para avisar a coordenação.
+//
+// Sem `apiFetch`, de propósito, como o sinal de presença: o 401 daqui não
+// derruba a sessão nem tira o consultor da tela de sucesso. `geracao` é a da
+// sessão do "Finalizar": outra sessão (outra pessoa) não manda o pré-cadastro
+// em nome dela. Rede e 5xx do Lobby repetem (`ELITEENS_PRE_CADASTRO_ESPERAS_MS`):
+// a rota não grava nem envia duas vezes o mesmo protocolo. 4xx não repete.
+const ELITEENS_PRE_CADASTRO_ROTA = '/api/venda/eliteens/pre-cadastro';
+const ELITEENS_PRE_CADASTRO_ESPERAS_MS = [1000, 3000];
+// O backend espera o Eliteens por 5 s; mais que isto é rede ruim.
+const ELITEENS_PRE_CADASTRO_TEMPO_MAXIMO_MS = 20 * 1000;
+const esperaDoPreCadastro = (ms) => new Promise((ok) => setTimeout(ok, ms));
+async function enviaPreCadastroEliteens(preCadastro, comprovante, geracao = sessaoLobby.geracao, espera = esperaDoPreCadastro) {
+  try {
+    if (!comprovante) return 'nao_gravado';
+    for (let tentativa = 0; tentativa <= ELITEENS_PRE_CADASTRO_ESPERAS_MS.length; tentativa += 1) {
+      if (tentativa > 0) await espera(ELITEENS_PRE_CADASTRO_ESPERAS_MS[tentativa - 1]);
+      const sessao = sessaoLobby.atual;
+      if (geracao !== sessaoLobby.geracao || !sessaoVigente(sessao)) return 'nao_gravado';
+      const controle = typeof AbortController === 'function' ? new AbortController() : null;
+      const prazo = controle ? setTimeout(() => controle.abort(), ELITEENS_PRE_CADASTRO_TEMPO_MAXIMO_MS) : null;
+      let r = null;
+      try {
+        r = await fetch(ELITEENS_PRE_CADASTRO_ROTA, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sessao.token}` },
+          body: JSON.stringify({ comprovante, pre_cadastro: preCadastro }),
+          cache: 'no-store',
+          ...(controle ? { signal: controle.signal } : {}),
+        });
+      } catch {
+        r = null;
+      } finally {
+        clearTimeout(prazo);
+      }
+      if (r && r.ok) {
+        const d = await r.json().catch(() => null);
+        if (d && d.situacao === 'enviado') return 'enviado';
+        return d && d.situacao ? 'pendente' : 'nao_gravado';
+      }
+      if (r && r.status < 500) return 'nao_gravado';
+    }
+    return 'nao_gravado';
+  } catch {
+    return 'nao_gravado';
+  }
 }
 /* ===== fim da sessão do Lobby ===== */
 
@@ -2005,6 +2066,9 @@ function vendaEliteensEmBranco() {
     // O número do contrato (nasce no Resumo), em que etapa o "Continuar" foi
     // clicado com algo faltando, o aviso do Resumo e o retrato do que saiu.
     eltProtocolo: '', eltFaltaNa: null, eltAviso: '', eltEnviado: null,
+    // O pré-cadastro do Eliteens depois da venda (TSK-1850): null, 'enviando',
+    // 'enviado', 'pendente' ou 'nao_gravado' (`enviaPreCadastroEliteens`).
+    eltPreCadastro: null,
   };
 }
 
@@ -2276,9 +2340,9 @@ function payloadDoEliteens(d, protocolo, data = new Date()) {
   };
 }
 
-// O pré-cadastro do aluno no Eliteens (TSK-1848), ainda SEM envio: o card
-// seguinte o leva, pelo servidor do Lobby (o navegador nunca fala com o
-// Eliteens). O jovem (nome, nascimento e e-mail; sem CPF e sem endereço), o
+// O pré-cadastro do aluno no Eliteens (TSK-1848). Desde a TSK-1850 vai, depois
+// da venda, ao backend do Lobby (`enviaPreCadastroEliteens`), que monta o corpo
+// do Eliteens e o manda (o navegador nunca fala com o Eliteens). O jovem (nome, nascimento e e-mail; sem CPF e sem endereço), o
 // responsável por ele (na pessoa física, o contratante; na empresa, o informado
 // na etapa Participante), a empresa (só na PJ), a origem, a modalidade, a data
 // de início e o código da turma, e o número da venda (o protocolo). WhatsApp e
@@ -4804,11 +4868,15 @@ function App({ motivoAoAbrir }) {
     }
   };
 
-  /* ----- Envio do Eliteens (webhook próprio, vazio nesta entrega) -----
+  /* ----- Envio do Eliteens (webhook próprio) -----
    * O payload é o JSON combinado com o n8n (`payloadDoEliteens`), e o que o
    * servidor assina sai dele (`valoresDoEliteens`), mais as três chaves do
    * comprovante, como no Casais. O número do contrato é o que o Resumo mostrou.
    * Com o ELITEENS_SEND_WEBHOOK_URL vazio, o "Finalizar" nem fica habilitado.
+   *
+   * Depois do sucesso, o pré-cadastro do aluno vai ao Eliteens pelo backend
+   * (TSK-1850), sem segurar a tela de sucesso: o resultado só acrescenta, ou
+   * não, uma linha discreta nela. Nada daqui volta à venda.
    */
   const finalizeEliteens = async () => {
     if (!eltContratanteValid || !eltParticipanteValid || !eltTurmaValid || !eltPagamentoValid
@@ -4838,10 +4906,18 @@ function App({ motivoAoAbrir }) {
     try {
       const payload = payloadDoEliteens(s, protocolo, agora);
       const valores = valoresDoEliteens(payload, cat ? cat.id : '', product ? product.id : '');
+      // O pré-cadastro sai do mesmo estado e do mesmo instante do payload.
+      const preCadastro = preCadastroDoEliteens(s, protocolo, agora);
       const enviada = await enviaEsta({ url: ELITEENS_SEND_WEBHOOK_URL, payload, valores, geracao }, protocolo);
       if (!enviada) return;
+      const desta = atendimento.current;
+      // O comprovante é o que foi ao n8n com a venda (`enviaVenda` o pôs no payload).
+      enviaPreCadastroEliteens(preCadastro, payload.comprovante, geracao).then((situacao) => {
+        if (desta === atendimento.current) patch({ eltPreCadastro: situacao });
+      });
       patch({
         screen: 'success', response: enviada.resposta || {}, protocol: protocolo, sendState: 'idle', autorizacao: null,
+        eltPreCadastro: 'enviando',
         // Retrato do que saiu, para a tela de sucesso.
         eltEnviado: {
           contratante: payload.contratante.nome,
@@ -7825,7 +7901,7 @@ function App({ motivoAoAbrir }) {
             <div style={{ width: 88, height: 88, borderRadius: '50%', margin: '0 auto 28px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(40,167,69,.12)', border: '1.5px solid rgba(40,167,69,.4)', animation: 'popIn .4s both' }}>
               <span className="ms-icon" style={{ fontSize: 48, color: '#4ADE80' }}>check_circle</span>
             </div>
-            <h1 style={{ font: '700 30px var(--font-primary)', letterSpacing: '-.02em', margin: '0 0 10px', color: 'var(--text)' }}>{isDh ? 'Formulário enviado!' : 'Cadastro enviado!'}</h1>
+            <h1 style={{ font: '700 30px var(--font-primary)', letterSpacing: '-.02em', margin: '0 0 10px', color: 'var(--text)' }}>{isDh ? 'Formulário enviado!' : isEliteens ? 'Venda enviada!' : 'Cadastro enviado!'}</h1>
             <p style={{ font: '400 15px/1.6 var(--font-secondary)', color: 'var(--text-secondary)', margin: '0 0 28px' }}>
               {isApn ? (
                 <>
@@ -7873,6 +7949,16 @@ function App({ motivoAoAbrir }) {
               <span style={{ font: '400 12px var(--font-primary)', letterSpacing: '.06em', textTransform: 'uppercase', color: 'var(--text-muted)' }}>{isCasais || isEliteens ? 'Número do contrato' : 'Protocolo'}</span>
               <span data-protocolo style={{ font: "700 15px 'Roboto'", color: 'var(--primary)', letterSpacing: '.04em' }}>{s.protocol}</span>
             </div>
+            {/* O pré-cadastro do aluno no Eliteens (TSK-1850): só uma linha
+                discreta quando ele não chegou lá. A venda já foi. */}
+            {isEliteens && (s.eltPreCadastro === 'pendente' || s.eltPreCadastro === 'nao_gravado') && (
+              <p data-pre-cadastro={s.eltPreCadastro} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, font: '400 13px/1.5 var(--font-secondary)', color: 'var(--text-muted)', margin: '-16px 0 28px' }}>
+                <span className="ms-icon" style={{ fontSize: 16 }}>schedule</span>
+                {s.eltPreCadastro === 'pendente'
+                  ? 'O cadastro no Eliteens será reenviado.'
+                  : 'O cadastro no Eliteens não foi registrado: avise a coordenação.'}
+              </p>
+            )}
             <div style={{ display: 'flex', gap: 12, justifyContent: 'center' }}>
               <button className="btn-prim" onClick={restart}>{isDh ? 'Novo formulário' : 'Novo cadastro'}<span className="ms-icon" style={{ fontSize: 18 }}>add</span></button>
             </div>
