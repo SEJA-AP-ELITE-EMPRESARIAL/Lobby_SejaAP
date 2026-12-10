@@ -7135,9 +7135,10 @@ function App({ motivoAoAbrir }) {
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
             <div>
               <div className="lbl" id="elt-turma-codigo-rotulo">Código da turma</div>
-              <div data-turma-codigo aria-labelledby="elt-turma-codigo-rotulo" title="Automático: o ano e o mês da venda"
+              <div data-turma-travada aria-labelledby="elt-turma-codigo-rotulo" title="Automático: o ano e o mês da venda"
                 style={{ height: 46, display: 'flex', alignItems: 'center', gap: 8, padding: '0 12px', borderRadius: 8, background: 'var(--surface-light)', border: '1px dashed var(--border-light)', font: "700 15px 'Roboto'", letterSpacing: '.04em', color: 'var(--text)' }}>
-                <span className="ms-icon" style={{ fontSize: 17, color: 'var(--text-muted)' }}>lock</span>{eltTurmaCodigo}
+                <span className="ms-icon" aria-hidden="true" style={{ fontSize: 17, color: 'var(--text-muted)' }}>lock</span>
+                <span data-turma-codigo>{eltTurmaCodigo}</span>
               </div>
               <div style={{ font: '400 11.5px var(--font-secondary)', color: 'var(--text-muted)', marginTop: 6 }}>Automático: o ano e o mês da venda.</div>
             </div>

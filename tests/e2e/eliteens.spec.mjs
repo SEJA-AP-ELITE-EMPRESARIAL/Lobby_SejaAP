@@ -1,33 +1,47 @@
 /**
- * Ponta a ponta do Eliteens (TSK-1840): o index.html de verdade no Chromium, o
- * backend local e o Conecta falso (`apoio/conecta_falso.py`), que aqui só serve o
- * login: o Eliteens não pergunta nada ao Conecta, e o teste confere isso. Rodar
- * com `rodar-e2e.sh eliteens.spec.mjs`, que sobe tudo.
+ * Ponta a ponta do Eliteens (TSK-1840 e TSK-1848): o index.html de verdade no
+ * Chromium, o backend local e o Conecta falso (`apoio/conecta_falso.py`), que
+ * aqui só serve o login: o Eliteens não pergunta nada ao Conecta (nem com a
+ * empresa contratando), e o teste confere isso. Rodar com
+ * `rodar-e2e.sh eliteens.spec.mjs`, que sobe tudo.
  *
- * Os webhooks do n8n (o CEP e o da venda) são respondidos pelo próprio teste, no
- * navegador (`page.route`): nada sai para o n8n de verdade. O papel do n8n na
- * validação é o teste chamando o `/api/venda/validar` do backend local.
+ * Os webhooks do n8n (o CNPJ, o CEP e o da venda) são respondidos pelo próprio
+ * teste, no navegador (`page.route`): nada sai para o n8n de verdade. O papel do
+ * n8n na validação é o teste chamando o `/api/venda/validar` do backend local.
  *
- * O "Como confirmo" da tarefa, passo a passo:
+ * O relógio do navegador fica parado em 10/12/2026 (`page.clock.setFixedTime`):
+ * o código da turma é o do mês da venda (ELT-2026-12), e o número do contrato
+ * leva o dia (ELT-261210…). O backend não olha a data do protocolo.
+ *
+ * TSK-1840, o "Como confirmo":
  * 1. Produtos mostra o card do Eliteens, sem preço;
  * 2. cada etapa, com nada preenchido, não avança e diz o que falta;
- * 3. participante de 15 anos, sem RG, mesmo endereço, turma ELT-2027-01 em
- *    01/02/2027, boleto em 12× de um total de R$ 6.564,00 com dia 10 → o Resumo
- *    mostra R$ 547,00 por parcela e Instagram "Não";
+ * 3. participante de 15 anos, sem RG, mesmo endereço, início em 01/02/2027,
+ *    boleto em 12× de um total de R$ 6.564,00 com dia 10 → o Resumo mostra
+ *    R$ 547,00 por parcela e Instagram "Não";
  * 5. o "Finalizar" travado, com o aviso: o ELITEENS_SEND_WEBHOOK_URL está vazio
  *    nesta entrega, e nada vai ao n8n;
- * 6. com uma URL de teste posta no index.html só dentro do navegador do teste
- *    (o segundo teste), o POST é o JSON combinado com o n8n, chave a chave, mais
- *    o comprovante; o /api/venda/validar aceita a venda e recusa o pagamento
- *    adulterado (`valores_adulterados`) e o que não fecha (`valores_invalidos`).
- * O passo 4 (o payload do teste de front) é o tests/front/eliteens.test.mjs.
+ * 6. com uma URL de teste posta no index.html só dentro do navegador do teste,
+ *    o POST é o JSON combinado com o n8n, chave a chave, mais o comprovante; o
+ *    /api/venda/validar aceita a venda e recusa o pagamento adulterado
+ *    (`valores_adulterados`) e o que não fecha (`valores_invalidos`).
  *
- * E o celular (390 px): a outra ponta do formulário, com o endereço próprio do
- * participante (a busca do CEP dele), RG, Instagram "Sim" e cartão à vista.
+ * TSK-1848, o "Como confirmo":
+ * 1. a etapa Turma mostra ELT-2026-12 travado, sem campo para digitar o código,
+ *    e a origem e a modalidade obrigatórias (listadas no "falta");
+ * 2. o contratante Empresa (o padrão) com o "Validar CNPJ" (a consulta falsa)
+ *    preenche a razão social e o endereço; nacionalidade, estado civil,
+ *    profissão e RG não aparecem; nada de conferência do Elite no Conecta;
+ * 3. com a empresa contratando, o Participante não avança sem o responsável e
+ *    lista nome, WhatsApp e e-mail dele;
+ * 4. o POST da PJ (tipo_pessoa, CNPJ, o que é da PF em null, o responsável) e o
+ *    da PF (cnpj e responsavel null), com a turma do mês e sem origem nem
+ *    modalidade (os testes de front conferem chave a chave);
+ * 6. os prints da PF e da PJ, no computador e no celular.
  *
- * Pessoas, CPFs e e-mails são inventados (CPF de dígito válido, e-mail em
- * exemplo.invalid). Os prints vão para tests/e2e/prints-da-rodada/ (fora do git),
- * ou para `E2E_PRINTS`.
+ * Pessoas, CPFs, CNPJs e e-mails são inventados (CPF e CNPJ de dígito válido,
+ * e-mail em exemplo.invalid). Os prints vão para tests/e2e/prints-da-rodada/
+ * (fora do git), ou para `E2E_PRINTS`.
  */
 import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -56,28 +70,31 @@ const PARTICIPANTE = {
 };
 // Um CPF válido a mais, para o participante do celular.
 const OUTRO_CPF = '390.180.022-08';
+// A empresa contratante (TSK-1848): o CNPJ, a resposta da consulta falsa do
+// n8n e o responsável pelo jovem.
+const CNPJ = '46.821.357/0001-31';
+const EMPRESA = {
+  razao_social: 'Oficina Lume Educação Ltda',
+  logradouro: 'Rua Felipe Schmidt', numero: '515', complemento: 'Sala 702',
+  bairro: 'Centro', municipio: 'Florianópolis', uf: 'SC', cep: '88010001',
+};
+const CONTATO_DA_EMPRESA = { email: 'financeiro@oficinalume.exemplo.invalid', telefone: '4832221100' };
+const RESPONSAVEL = { nome: 'Marcos Fagundes Albuquerque', whatsapp: '48991237654', email: 'marcos.albuquerque@exemplo.invalid' };
 
-/** AAAA-MM-DD no fuso do navegador do teste. */
-function iso(data) {
-  const p = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' })
-    .formatToParts(data);
-  const parte = (tipo) => p.find((x) => x.type === tipo).value;
-  return `${parte('year')}-${parte('month')}-${parte('day')}`;
-}
-// Quinze anos e um mês atrás: 15 anos completos em qualquer dia em que o teste rode.
-const NASCIMENTO = (() => {
-  const d = new Date();
-  d.setUTCFullYear(d.getUTCFullYear() - 15);
-  d.setUTCDate(d.getUTCDate() - 30);
-  return iso(d);
-})();
+// O dia da venda: 10/12/2026, de manhã em Brasília. De manhã, e não à tarde:
+// a sessão do login vale até o `exp` do token, contado no relógio de verdade, e
+// um relógio parado depois dele derrubaria o login de quem rodasse o teste cedo.
+const VENDA_EM = new Date('2026-12-10T09:00:00-03:00');
+const TURMA = 'ELT-2026-12';
+// Quinze anos e um mês antes do dia da venda: 15 anos completos.
+const NASCIMENTO = '2011-11-10';
 const dmy = (data) => data.split('-').reverse().join('/');
 
 mkdirSync(PRINTS, { recursive: true });
 
 /**
- * O n8n de mentira, no navegador: o CEP responde o endereço inventado, e o
- * webhook de teste do Eliteens guarda o POST e responde como o n8n. Qualquer
+ * O n8n de mentira, no navegador: o CNPJ e o CEP respondem os dados inventados,
+ * e o webhook de teste do Eliteens guarda o POST e responde como o n8n. Qualquer
  * outro endereço do n8n é abortado — nada vai ao de verdade.
  */
 async function n8nFalso(page) {
@@ -95,6 +112,7 @@ async function n8nFalso(page) {
     const pedido = route.request();
     const caminho = new URL(pedido.url()).pathname;
     if (pedido.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+    if (caminho === '/webhook/brasilapi-cnpj') return json(route, EMPRESA);
     if (caminho === '/webhook/busca-cep') {
       const { cep } = pedido.postDataJSON() || {};
       if (String(cep).replace(/\D/g, '') === '88015200') {
@@ -131,6 +149,12 @@ async function comWebhookDeTeste(page) {
 // O card da categoria pelo nome exato: "Produtos" também está em "6 produtos".
 const categoria = (page, nome) => page.locator('button.cat-card').filter({ has: page.getByText(nome, { exact: true }) });
 
+// O relógio do navegador parado no dia da venda: o código da turma e o número
+// do contrato saem dele.
+async function noDiaDaVenda(page) {
+  await page.clock.setFixedTime(VENDA_EM);
+}
+
 async function entrar(page) {
   await page.goto('/');
   await page.getByLabel('E-mail').fill(EMAIL);
@@ -152,7 +176,12 @@ async function abrirEliteens(page) {
   await etapa(page, 'Dados do contratante');
 }
 
+const botao = (page, nome) => page.getByRole('button', { name: nome, exact: true });
+const tipoPessoa = (page, tipo) => page.getByRole('button', { name: tipo === 'PF' ? /Pessoa física CPF/ : /Empresa CNPJ/ });
+
+// O contratante pessoa física (a venda abre na empresa).
 async function contratante(page) {
+  await tipoPessoa(page, 'PF').click();
   await page.locator('#elt-nome').fill(CONTRATANTE.nome);
   await page.locator('#elt-cpf').fill(CONTRATANTE.cpf);
   await page.locator('#elt-estado-civil').selectOption(CONTRATANTE.estadoCivil);
@@ -167,6 +196,24 @@ async function contratante(page) {
   await page.locator('#elt-complemento').fill('Apto 302');
 }
 
+// O contratante empresa (o padrão): o CNPJ validado traz a razão social e o
+// endereço; o e-mail e o telefone são digitados.
+async function contratantePJ(page) {
+  await expect(tipoPessoa(page, 'PJ')).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('#elt-cnpj').fill(CNPJ);
+  await page.getByRole('button', { name: /Validar CNPJ/ }).click();
+  await expect(page.locator('#elt-razao')).toHaveValue(EMPRESA.razao_social);
+  await expect(page.locator('[data-cnpj-encontrado]')).toBeVisible();
+  await page.locator('#elt-email').fill(CONTATO_DA_EMPRESA.email);
+  await page.locator('#elt-telefone').fill(CONTATO_DA_EMPRESA.telefone);
+}
+
+async function responsavel(page) {
+  await page.locator('#elt-resp-nome').fill(RESPONSAVEL.nome);
+  await page.locator('#elt-resp-whatsapp').fill(RESPONSAVEL.whatsapp);
+  await page.locator('#elt-resp-email').fill(RESPONSAVEL.email);
+}
+
 // O participante do "Como confirmo": 15 anos, sem RG, mesmo endereço.
 async function participante(page, cpf = PARTICIPANTE.cpf) {
   await etapa(page, 'Participante');
@@ -177,12 +224,16 @@ async function participante(page, cpf = PARTICIPANTE.cpf) {
   await page.locator('#elt-par-telefone').fill(PARTICIPANTE.telefone);
 }
 
-async function turma(page) {
+// A turma: o código é o do mês da venda, travado; a data de início, a origem e a
+// modalidade são do consultor.
+async function turma(page, origem = 'Elite Pro', modalidade = 'Completa') {
   await etapa(page, 'Turma');
-  // Digitado em minúsculas: a tela põe em maiúsculas.
-  await page.locator('#elt-turma-codigo').fill('elt-2027-01');
-  await expect(page.locator('#elt-turma-codigo')).toHaveValue('ELT-2027-01');
+  await expect(page.locator('[data-turma-codigo]')).toHaveText(TURMA);
   await page.locator('#elt-turma-inicio').fill('2027-02-01');
+  await botao(page, origem).click();
+  await botao(page, modalidade).click();
+  await expect(botao(page, origem)).toHaveAttribute('aria-pressed', 'true');
+  await expect(botao(page, modalidade)).toHaveAttribute('aria-pressed', 'true');
 }
 
 // Boleto parcelado em 12×, dia 10, R$ 6.564,00, o primeiro em 10/02/2027.
@@ -213,8 +264,9 @@ test.beforeEach(async ({ request }) => {
   await request.post(`${CONECTA}/_clientes/limpar`);
 });
 
-test('o card sem preço, o que falta em cada etapa, o Resumo do "Como confirmo" e o Finalizar travado', async ({ page, request }) => {
+test('o card sem preço, o que falta em cada etapa, a turma travada, o Resumo da PF e o Finalizar travado', async ({ page, request }) => {
   const n8n = await n8nFalso(page);
+  await noDiaDaVenda(page);
   await entrar(page);
 
   // 1. O card em Produtos: formulário próprio, sem preço de tabela.
@@ -230,16 +282,24 @@ test('o card sem preço, o que falta em cada etapa, o Resumo do "Como confirmo" 
   await continuar(page);
   await etapa(page, 'Dados do contratante');
 
-  // 2. Contratante em branco (a nacionalidade já vem "brasileira").
-  await expect(page.locator('#elt-nacionalidade')).toHaveValue('brasileira');
+  // 2. Contratante em branco: abre na empresa, como o Casais (TSK-1848).
+  await expect(tipoPessoa(page, 'PJ')).toHaveAttribute('aria-pressed', 'true');
   await continuar(page);
+  await expect(faltas(page)).toHaveText([
+    'o CNPJ do contratante', 'a razão social do contratante', 'o e-mail do contratante', 'o telefone do contratante',
+    'o CEP', 'o endereço (logradouro)', 'o número do endereço', 'o bairro', 'a cidade', 'o estado (UF)',
+  ]);
+  await etapa(page, 'Dados do contratante');
+  await page.screenshot({ path: PRINTS + '32-eliteens-contratante-faltando.png', fullPage: true });
+  // Pessoa física: a lista passa a ser a dela (a nacionalidade já vem "brasileira").
+  await tipoPessoa(page, 'PF').click();
+  await expect(page.locator('#elt-nacionalidade')).toHaveValue('brasileira');
+  await expect(page.locator('#elt-cnpj')).toHaveCount(0);
   await expect(faltas(page)).toHaveText([
     'o nome completo do contratante', 'o estado civil do contratante', 'a profissão do contratante',
     'o RG do contratante', 'o CPF do contratante', 'o e-mail do contratante', 'o telefone do contratante',
     'o CEP', 'o endereço (logradouro)', 'o número do endereço', 'o bairro', 'a cidade', 'o estado (UF)',
   ]);
-  await etapa(page, 'Dados do contratante');
-  await page.screenshot({ path: PRINTS + '32-eliteens-contratante-faltando.png', fullPage: true });
   await contratante(page);
   await expect(page.locator('[data-faltas]')).toHaveCount(0);
   await continuar(page);
@@ -254,6 +314,8 @@ test('o card sem preço, o que falta em cada etapa, o Resumo do "Como confirmo" 
     'o nome completo do participante', 'a data de nascimento do participante',
     'o CPF do participante', 'o e-mail do participante', 'o telefone do participante',
   ]);
+  // Na PF, o responsável é o contratante: nada de responsável à parte.
+  await expect(page.locator('[data-responsavel]')).toHaveCount(0);
   await participante(page, CONTRATANTE.cpf);
   await expect(page.locator('[data-mesmo-cpf]')).toBeVisible();
   await continuar(page);
@@ -267,11 +329,26 @@ test('o card sem preço, o que falta em cada etapa, o Resumo do "Como confirmo" 
   await page.screenshot({ path: PRINTS + '34-eliteens-participante.png', fullPage: true });
   await continuar(page);
 
-  // 2. Turma em branco.
+  // 2. Turma em branco: o código é o do mês da venda, travado, sem campo para
+  // digitá-lo; a data de início, a origem e a modalidade faltam (TSK-1848).
   await etapa(page, 'Turma');
+  await expect(page.locator('[data-turma-codigo]')).toHaveText(TURMA);
+  await expect(page.locator('#elt-turma-codigo')).toHaveCount(0);
+  await expect(page.locator('[data-turma-travada] input, [data-turma-travada] textarea, [data-turma-travada] [contenteditable]')).toHaveCount(0);
+  expect(await page.locator('[data-turma-travada]').evaluate((el) => el.tagName)).toBe('DIV');
   await continuar(page);
-  await expect(faltas(page)).toHaveText(['o código da turma', 'a data de início da turma']);
+  await expect(faltas(page)).toHaveText([
+    'a data de início da turma', 'a origem (Elite Pro ou Externo)', 'a modalidade (completa, online ou presencial)',
+  ]);
+  await expect(page.locator('[data-turma-codigo]')).toBeVisible();
+  await page.screenshot({ path: PRINTS + '41-eliteens-turma-faltando.png', fullPage: true });
+  // Só a data: a origem e a modalidade continuam faltando.
+  await page.locator('#elt-turma-inicio').fill('2027-02-01');
+  await expect(faltas(page)).toHaveText(['a origem (Elite Pro ou Externo)', 'a modalidade (completa, online ou presencial)']);
+  await botao(page, 'Elite Pro').click();
+  await expect(faltas(page)).toHaveText(['a modalidade (completa, online ou presencial)']);
   await turma(page);
+  await expect(page.locator('[data-faltas]')).toHaveCount(0);
   await continuar(page);
 
   // 2. Pagamento em branco (Pix à vista é a forma que abre marcada).
@@ -307,10 +384,13 @@ test('o card sem preço, o que falta em cada etapa, o Resumo do "Como confirmo" 
   await expect(page.locator('[data-rg-resumo]')).toHaveText('Não informado');
   await expect(page.locator('[data-nascimento-resumo]')).toHaveText(`${dmy(NASCIMENTO)} (15 anos)`);
   await expect(page.locator('[data-endereco-participante-resumo]')).toHaveText('O mesmo do contratante');
-  await expect(page.locator('[data-turma-resumo]')).toHaveText('ELT-2027-01');
+  await expect(page.locator('[data-tipo-pessoa-resumo]')).toHaveText('Pessoa física');
+  await expect(page.locator('[data-turma-resumo]')).toHaveText(TURMA);
+  await expect(page.locator('[data-origem-resumo]')).toHaveText('Elite Pro');
+  await expect(page.locator('[data-modalidade-resumo]')).toHaveText('Completa');
   await expect(page.getByText('Todo dia 10')).toBeVisible();
-  // ELT-AAMMDD, o 3 do boleto e cinco aleatórios.
-  await expect(page.locator('[data-numero-contrato]')).toHaveText(/^ELT-\d{6}3\d{5}$/);
+  // ELT-261210 (o dia da venda), o 3 do boleto e cinco aleatórios.
+  await expect(page.locator('[data-numero-contrato]')).toHaveText(/^ELT-2612103\d{5}$/);
 
   // 5. O Finalizar travado, com o aviso, e nada foi ao n8n.
   await expect(page.locator('[data-envio-nao-configurado]')).toContainText('Envio do Eliteens ainda não configurado.');
@@ -326,9 +406,10 @@ test('o card sem preço, o que falta em cada etapa, o Resumo do "Como confirmo" 
   expect(await perguntasAoConecta(request)).toEqual([]);
 });
 
-test('com um webhook de teste: o POST é o JSON combinado com o n8n, e o /api/venda/validar o confere', async ({ page, request }) => {
+test('com um webhook de teste, contratante PF: o POST é o JSON combinado com o n8n, e o /api/venda/validar o confere', async ({ page, request }) => {
   await comWebhookDeTeste(page);
   const n8n = await n8nFalso(page);
+  await noDiaDaVenda(page);
   await entrar(page);
   await abrirEliteens(page);
   await contratante(page);
@@ -342,7 +423,7 @@ test('com um webhook de teste: o POST é o JSON combinado com o n8n, e o /api/ve
   await etapa(page, 'Confirme o pedido');
   await expect(page.locator('[data-envio-nao-configurado]')).toHaveCount(0);
   const contrato = await page.locator('[data-numero-contrato]').textContent();
-  expect(contrato).toMatch(/^ELT-\d{6}3\d{5}$/);
+  expect(contrato).toMatch(/^ELT-2612103\d{5}$/);
 
   await finalizar(page).click();
   await expect(page.locator('[data-protocolo]')).toHaveText(contrato);
@@ -361,12 +442,14 @@ test('com um webhook de teste: o POST é o JSON combinado com o n8n, e o /api/ve
     numero_contrato: contrato,
     produto: 'ELITEENS',
     contratante: {
+      tipo_pessoa: 'PF',
       nome: CONTRATANTE.nome,
       nacionalidade: 'brasileira',
       estado_civil: 'casado(a)',
       profissao: 'Arquiteta',
       rg: '4.123.456',
       cpf: '70693198869',
+      cnpj: null,
       email: CONTRATANTE.email,
       telefone: '48998761234',
       endereco: {
@@ -384,8 +467,9 @@ test('com um webhook de teste: o POST é o JSON combinado com o n8n, e o /api/ve
       telefone: '48991234567',
       mesmo_endereco_contratante: true,
       endereco: null,
+      responsavel: null,
     },
-    turma: { codigo: 'ELT-2027-01', data_inicio: '2027-02-01' },
+    turma: { codigo: TURMA, data_inicio: '2027-02-01' },
     pagamento: {
       modalidade: 'parcelada',
       forma: 'boleto',
@@ -403,6 +487,8 @@ test('com um webhook de teste: o POST é o JSON combinado com o n8n, e o /api/ve
   expect(Object.keys(doContrato.pagamento)).toEqual([
     'modalidade', 'forma', 'dia_vencimento', 'primeiro_vencimento', 'valor_total', 'qtd_parcelas', 'valor_parcela',
   ]);
+  // A origem e a modalidade do aluno não vão ao n8n (TSK-1848).
+  expect(JSON.stringify(venda)).not.toMatch(/origem|Elite Pro|completa/i);
   expect(quem).toMatchObject({ email: EMAIL });
   expect(erro).toBeNull();
   expect(comprovante).toMatch(/^[0-9a-f-]{36}\.[0-9a-f]+$/);
@@ -441,6 +527,7 @@ test('celular (390 px): endereço próprio do participante, RG, Instagram "Sim" 
   const page = await contexto.newPage();
   try {
     const n8n = await n8nFalso(page);
+    await noDiaDaVenda(page);
     await entrar(page);
     await abrirEliteens(page);
     await contratante(page);
@@ -463,7 +550,7 @@ test('celular (390 px): endereço próprio do participante, RG, Instagram "Sim" 
     await page.screenshot({ path: PRINTS + '38-eliteens-participante-390.png', fullPage: true });
     await continuar(page);
 
-    await turma(page);
+    await turma(page, 'Externo', 'Online');
     await continuar(page);
 
     await etapa(page, 'Pagamento');
@@ -483,12 +570,196 @@ test('celular (390 px): endereço próprio do participante, RG, Instagram "Sim" 
     await expect(page.locator('[data-instagram-resumo]')).toHaveText('Sim');
     await expect(page.locator('[data-rg-resumo]')).toHaveText('7.654.321');
     await expect(page.locator('[data-endereco-participante-resumo]')).toContainText('Rua Felipe Schmidt, 45');
-    // ELT-AAMMDD, o 1 do cartão e cinco aleatórios.
-    await expect(page.locator('[data-numero-contrato]')).toHaveText(/^ELT-\d{6}1\d{5}$/);
+    await expect(page.locator('[data-turma-resumo]')).toHaveText(TURMA);
+    await expect(page.locator('[data-origem-resumo]')).toHaveText('Externo');
+    await expect(page.locator('[data-modalidade-resumo]')).toHaveText('Online');
+    // ELT-261210 (o dia da venda), o 1 do cartão e cinco aleatórios.
+    await expect(page.locator('[data-numero-contrato]')).toHaveText(/^ELT-2612101\d{5}$/);
     await expect(page.locator('[data-envio-nao-configurado]')).toBeVisible();
     await expect(finalizar(page)).toBeDisabled();
     await finalizar(page).scrollIntoViewIfNeeded();
     await page.screenshot({ path: PRINTS + '40-eliteens-resumo-390.png', fullPage: true });
+    expect(n8n.vendas).toEqual([]);
+    expect(n8n.outros).toEqual([]);
+    expect(await perguntasAoConecta(request)).toEqual([]);
+  } finally {
+    await contexto.close();
+  }
+});
+
+test('com um webhook de teste, contratante PJ: o CNPJ validado, o responsável pedido e o POST da empresa', async ({ page, request }) => {
+  await comWebhookDeTeste(page);
+  const n8n = await n8nFalso(page);
+  await noDiaDaVenda(page);
+  await entrar(page);
+  await abrirEliteens(page);
+
+  // 2. Empresa (o padrão): o "Validar CNPJ" traz a razão social e o endereço.
+  // Nacionalidade, estado civil, profissão, RG e CPF não aparecem, e não há
+  // conferência do Elite no Conecta (a do Casais).
+  await contratantePJ(page);
+  await expect(page.locator('#elt-logradouro')).toHaveValue(EMPRESA.logradouro);
+  await expect(page.locator('#elt-numero')).toHaveValue(EMPRESA.numero);
+  await expect(page.locator('#elt-complemento')).toHaveValue(EMPRESA.complemento);
+  await expect(page.locator('#elt-bairro')).toHaveValue(EMPRESA.bairro);
+  await expect(page.locator('#elt-cidade')).toHaveValue(EMPRESA.municipio);
+  await expect(page.locator('#elt-uf')).toHaveValue(EMPRESA.uf);
+  await expect(page.locator('#elt-cep')).toHaveValue('88010-001');
+  for (const campo of ['#elt-nacionalidade', '#elt-estado-civil', '#elt-profissao', '#elt-rg', '#elt-cpf', '#elt-nome']) {
+    await expect(page.locator(campo)).toHaveCount(0);
+  }
+  await expect(page.getByText(/Nacionalidade|Estado civil|Profissão/)).toHaveCount(0);
+  await expect(page.locator('[data-conferencia]')).toHaveCount(0);
+  await expect(page.locator('[data-faltas]')).toHaveCount(0);
+  await page.screenshot({ path: PRINTS + '42-eliteens-contratante-pj.png', fullPage: true });
+  await continuar(page);
+
+  // 3. Participante com a empresa contratando: sem o responsável, não avança e
+  // lista nome, WhatsApp e e-mail dele.
+  await participante(page);
+  await expect(page.locator('[data-responsavel]')).toBeVisible();
+  await continuar(page);
+  await expect(faltas(page)).toHaveText([
+    'o nome completo do responsável', 'o WhatsApp do responsável', 'o e-mail do responsável',
+  ]);
+  await etapa(page, 'Participante');
+  await page.locator('[data-responsavel]').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: PRINTS + '43-eliteens-participante-pj-sem-responsavel.png', fullPage: true });
+  // Um fixo não é WhatsApp.
+  await page.locator('#elt-resp-whatsapp').fill('4832221100');
+  await expect(faltas(page)).toHaveText([
+    'o nome completo do responsável', 'um WhatsApp válido do responsável (celular com DDD)', 'o e-mail do responsável',
+  ]);
+  await responsavel(page);
+  await expect(page.locator('[data-faltas]')).toHaveCount(0);
+  await continuar(page);
+
+  await turma(page, 'Externo', 'Presencial');
+  await continuar(page);
+  await boletoEm12(page);
+  await continuar(page);
+
+  // O Resumo da PJ: a empresa, o responsável, a turma do mês, origem e modalidade.
+  await etapa(page, 'Confirme o pedido');
+  await expect(page.locator('[data-tipo-pessoa-resumo]')).toHaveText('Empresa');
+  await expect(page.locator('[data-razao-resumo]')).toHaveText(EMPRESA.razao_social);
+  await expect(page.locator('[data-cnpj-resumo]')).toHaveText(CNPJ);
+  await expect(page.locator('[data-responsavel-nome-resumo]')).toHaveText(RESPONSAVEL.nome);
+  await expect(page.locator('[data-responsavel-whatsapp-resumo]')).toHaveText('(48) 99123-7654');
+  await expect(page.locator('[data-responsavel-email-resumo]')).toHaveText(RESPONSAVEL.email);
+  await expect(page.locator('[data-turma-resumo]')).toHaveText(TURMA);
+  await expect(page.locator('[data-origem-resumo]')).toHaveText('Externo');
+  await expect(page.locator('[data-modalidade-resumo]')).toHaveText('Presencial');
+  await page.screenshot({ path: PRINTS + '44-eliteens-resumo-pj.png', fullPage: true });
+  const contrato = await page.locator('[data-numero-contrato]').textContent();
+  expect(contrato).toMatch(/^ELT-2612103\d{5}$/);
+
+  await finalizar(page).click();
+  await expect(page.locator('[data-protocolo]')).toHaveText(contrato);
+  await expect(page.getByText(EMPRESA.razao_social, { exact: true }).first()).toBeVisible();
+  expect(n8n.outros).toEqual([]);
+  expect(n8n.vendas).toHaveLength(1);
+  const [venda] = n8n.vendas;
+
+  // 4. O contratante empresa e o responsável; o resto como na PF.
+  const { comprovante_valores: valores, comprovante_erro: erro } = venda;
+  expect(venda.contratante).toEqual({
+    tipo_pessoa: 'PJ',
+    nome: EMPRESA.razao_social,
+    nacionalidade: null,
+    estado_civil: null,
+    profissao: null,
+    rg: null,
+    cpf: null,
+    cnpj: '46821357000131',
+    email: CONTATO_DA_EMPRESA.email,
+    telefone: CONTATO_DA_EMPRESA.telefone,
+    endereco: {
+      logradouro: EMPRESA.logradouro, numero: EMPRESA.numero, complemento: EMPRESA.complemento,
+      bairro: EMPRESA.bairro, cidade: EMPRESA.municipio, uf: EMPRESA.uf, cep: EMPRESA.cep,
+    },
+  });
+  expect(venda.participante).toEqual({
+    nome: PARTICIPANTE.nome,
+    nacionalidade: 'brasileira',
+    data_nascimento: NASCIMENTO,
+    rg: null,
+    cpf: '83650790890',
+    email: PARTICIPANTE.email,
+    telefone: '48991234567',
+    mesmo_endereco_contratante: true,
+    endereco: null,
+    responsavel: { nome: RESPONSAVEL.nome, telefone: RESPONSAVEL.whatsapp, email: RESPONSAVEL.email },
+  });
+  expect(venda.turma).toEqual({ codigo: TURMA, data_inicio: '2027-02-01' });
+  expect(Object.keys(venda).filter((k) => !k.startsWith('comprovante') && k !== 'enviado_por')).toEqual([
+    'id_venda', 'numero_contrato', 'produto', 'contratante', 'participante', 'turma', 'pagamento', 'autorizacao_instagram',
+  ]);
+  expect(JSON.stringify(venda)).not.toMatch(/origem|Externo|presencial/i);
+  expect(erro).toBeNull();
+  // O que é assinado é o mesmo da PF: o contratante não entra, e o backend
+  // aceita a empresa sem mudança.
+  expect(valores).toEqual({
+    fluxo: 'eliteens', categoria_id: 'produtos', produto_id: 'eliteens', negociado: false,
+    valor_total: 6564, valor_mensal: null, entrada: 6564, cronograma: [], protocolo: contrato,
+    eliteens: { modalidade: 'parcelada', forma: 'boleto', qtd_parcelas: 12, valor_parcela: 547 },
+  });
+  expect(await validar(request, venda)).toEqual(expect.objectContaining({
+    valido: true, fluxo: 'eliteens', protocolo: contrato, valor_total: '6564.00',
+  }));
+  // Nem a empresa fez o Eliteens perguntar ao Conecta.
+  expect(await perguntasAoConecta(request)).toEqual([]);
+});
+
+test('celular (390 px), contratante PJ: o CNPJ validado, o responsável e o Resumo da empresa', async ({ browser, request }) => {
+  const contexto = await browser.newContext({
+    baseURL: process.env.E2E_URL,
+    viewport: { width: 390, height: 844 },
+    deviceScaleFactor: 2,
+    isMobile: true,
+    hasTouch: true,
+    locale: 'pt-BR',
+    timezoneId: 'America/Sao_Paulo',
+  });
+  const page = await contexto.newPage();
+  try {
+    const n8n = await n8nFalso(page);
+    await noDiaDaVenda(page);
+    await entrar(page);
+    await abrirEliteens(page);
+    await contratantePJ(page);
+    await expect(page.locator('#elt-rg')).toHaveCount(0);
+    await page.screenshot({ path: PRINTS + '45-eliteens-contratante-pj-390.png', fullPage: true });
+    await continuar(page);
+
+    await participante(page);
+    await responsavel(page);
+    await expect(page.locator('[data-faltas]')).toHaveCount(0);
+    await page.locator('[data-responsavel]').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: PRINTS + '46-eliteens-participante-pj-390.png', fullPage: true });
+    await continuar(page);
+
+    await turma(page, 'Elite Pro', 'Online');
+    await continuar(page);
+
+    await etapa(page, 'Pagamento');
+    await page.locator('#elt-valor').fill('4.990,00');
+    await page.locator('#elt-vencimento').fill('2027-01-15');
+    await continuar(page);
+
+    await etapa(page, 'Confirme o pedido');
+    await expect(page.locator('[data-tipo-pessoa-resumo]')).toHaveText('Empresa');
+    await expect(page.locator('[data-razao-resumo]')).toHaveText(EMPRESA.razao_social);
+    await expect(page.locator('[data-responsavel-nome-resumo]')).toHaveText(RESPONSAVEL.nome);
+    await expect(page.locator('[data-turma-resumo]')).toHaveText(TURMA);
+    await expect(page.locator('[data-origem-resumo]')).toHaveText('Elite Pro');
+    await expect(page.locator('[data-modalidade-resumo]')).toHaveText('Online');
+    // ELT-261210 (o dia da venda), o 0 do Pix e cinco aleatórios.
+    await expect(page.locator('[data-numero-contrato]')).toHaveText(/^ELT-2612100\d{5}$/);
+    await expect(page.locator('[data-envio-nao-configurado]')).toBeVisible();
+    await expect(finalizar(page)).toBeDisabled();
+    await page.locator('[data-responsavel-nome-resumo]').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: PRINTS + '47-eliteens-resumo-pj-390.png', fullPage: true });
     expect(n8n.vendas).toEqual([]);
     expect(n8n.outros).toEqual([]);
     expect(await perguntasAoConecta(request)).toEqual([]);
