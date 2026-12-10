@@ -77,6 +77,7 @@ const ROTA_DO_PRE_CADASTRO = '/api/venda/eliteens/pre-cadastro';
 const LINHA_REENVIO = 'O cadastro no Eliteens será reenviado.';
 const LINHA_NAO_GRAVADO = 'O cadastro no Eliteens não foi registrado: avise a coordenação.';
 const LINHA_RECUSADO = 'O Eliteens recusou o cadastro: avise a coordenação.';
+const LINHA_BLOQUEADA = 'A venda ficou para conferência, e o cadastro no Eliteens não foi feito: avise a coordenação.';
 
 const CONTRATANTE = {
   nome: 'Renata Fagundes Albuquerque', cpf: '706.931.988-69', rg: '4.123.456',
@@ -657,7 +658,7 @@ test('o Eliteens recusando o dado (400): a venda fica enviada e a tela pede para
   expect(await preCadastrosRecebidos(request)).toHaveLength(1);
 });
 
-test('a venda que o n8n bloqueia (received: false) não manda o pré-cadastro', async ({ page, request }) => {
+test('a venda que o n8n bloqueia (received: false) não manda o pré-cadastro e pede para avisar a coordenação', async ({ page, request }) => {
   const n8n = await n8nFalso(page, { received: false, motivo: 'valores_adulterados' });
   const preCadastro = respostasDoPreCadastro(page);
   await noDiaDaVenda(page);
@@ -674,13 +675,15 @@ test('a venda que o n8n bloqueia (received: false) não manda o pré-cadastro', 
   await etapa(page, 'Confirme o pedido');
 
   await finalizar(page).click();
-  // A tela de sucesso é a de antes (o bloqueio é com o n8n e a coordenação).
+  // O título é o de antes (comum aos fluxos); a linha diz o que fazer.
   await expect(page.getByRole('heading', { name: 'Venda enviada!' })).toBeVisible();
+  await expect(page.locator('[data-pre-cadastro="bloqueada"]')).toContainText(LINHA_BLOQUEADA);
+  await expect(page.getByRole('button', { name: /Novo cadastro/ })).toBeEnabled();
+  await page.screenshot({ path: PRINTS + '53-eliteens-sucesso-venda-bloqueada.png', fullPage: true, animations: 'disabled' });
   await page.waitForTimeout(1500);
   expect(n8n.vendas).toHaveLength(1);
   expect(preCadastro).toEqual([]);
   expect(await preCadastrosRecebidos(request)).toEqual([]);
-  await expect(page.locator('[data-pre-cadastro]')).toHaveCount(0);
 });
 
 test('celular (390 px): endereço próprio do participante, RG, Instagram "Sim" e cartão à vista', async ({ browser, request }) => {
@@ -986,8 +989,13 @@ test('celular (390 px), contratante PJ: o CNPJ validado, o responsável e o Resu
     });
     await finalizar(page).click();
     await expect(page.getByRole('heading', { name: 'Venda enviada!' })).toBeVisible();
+    // Enquanto o Lobby tenta (segundos), o "Novo cadastro" espera: trocar de
+    // atendimento descartaria o aviso.
+    await expect(page.locator('[data-pre-cadastro-enviando]')).toBeDisabled();
     await expect(page.locator('[data-pre-cadastro="nao_gravado"]')).toContainText(LINHA_NAO_GRAVADO, { timeout: 15 * 1000 });
     expect(tentativas).toBe(3);
+    await expect(page.getByRole('button', { name: /Novo cadastro/ })).toBeEnabled();
+    await expect(page.locator('[data-pre-cadastro-enviando]')).toHaveCount(0);
     await page.screenshot({ path: PRINTS + '51-eliteens-sucesso-nao-gravado-390.png', fullPage: true });
     expect(n8n.vendas).toHaveLength(1);
     expect(n8n.outros).toEqual([]);

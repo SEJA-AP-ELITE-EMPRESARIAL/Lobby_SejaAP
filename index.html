@@ -4922,7 +4922,8 @@ function App({ motivoAoAbrir }) {
       if (!enviada) return;
       const desta = atendimento.current;
       // A venda que o n8n BLOQUEOU (o comprovante não confere) responde 200 com
-      // `received: false`: não vira aluno no Eliteens.
+      // `received: false`: não vira aluno no Eliteens, e a tela pede para avisar
+      // a coordenação (se a venda for liberada, o aluno é cadastrado à mão).
       const bloqueada = vendaBloqueadaNoN8n(enviada.resposta);
       // O comprovante é o que foi ao n8n com a venda (`enviaVenda` o pôs no payload).
       if (!bloqueada) {
@@ -4932,7 +4933,7 @@ function App({ motivoAoAbrir }) {
       }
       patch({
         screen: 'success', response: enviada.resposta || {}, protocol: protocolo, sendState: 'idle', autorizacao: null,
-        eltPreCadastro: bloqueada ? null : 'enviando',
+        eltPreCadastro: bloqueada ? 'bloqueada' : 'enviando',
         // Retrato do que saiu, para a tela de sucesso.
         eltEnviado: {
           contratante: payload.contratante.nome,
@@ -7966,16 +7967,22 @@ function App({ motivoAoAbrir }) {
             </div>
             {/* O pré-cadastro do aluno no Eliteens (TSK-1850): só uma linha
                 discreta quando ele não chegou lá. A venda já foi. */}
-            {isEliteens && ['pendente', 'recusado', 'nao_gravado'].includes(s.eltPreCadastro) && (
+            {isEliteens && ['pendente', 'recusado', 'nao_gravado', 'bloqueada'].includes(s.eltPreCadastro) && (
               <p data-pre-cadastro={s.eltPreCadastro} style={{ textAlign: 'center', font: '400 13px/1.5 var(--font-secondary)', color: 'var(--text-muted)', margin: '-16px auto 28px', maxWidth: 420 }}>
                 <span className="ms-icon" aria-hidden="true" style={{ fontSize: 16, verticalAlign: '-3px', marginRight: 6 }}>schedule</span>
                 {s.eltPreCadastro === 'pendente' ? 'O cadastro no Eliteens será reenviado.'
                   : s.eltPreCadastro === 'recusado' ? 'O Eliteens recusou o cadastro: avise a coordenação.'
+                  : s.eltPreCadastro === 'bloqueada' ? 'A venda ficou para conferência, e o cadastro no Eliteens não foi feito: avise a coordenação.'
                   : 'O cadastro no Eliteens não foi registrado: avise a coordenação.'}
               </p>
             )}
             <div style={{ display: 'flex', gap: 12, justifyContent: 'center' }}>
-              <button className="btn-prim" onClick={restart}>{isDh ? 'Novo formulário' : 'Novo cadastro'}<span className="ms-icon" style={{ fontSize: 18 }}>add</span></button>
+              {/* Enquanto o pré-cadastro do Eliteens está a caminho (segundos), o
+                  "Novo cadastro" espera: trocar de atendimento descartaria a
+                  resposta, e com ela o aviso de avisar a coordenação. */}
+              {isEliteens && s.eltPreCadastro === 'enviando'
+                ? <button className="btn-prim" disabled data-pre-cadastro-enviando>Registrando no Eliteens…<span className="ms-icon" aria-hidden="true" style={{ fontSize: 18 }}>hourglass_top</span></button>
+                : <button className="btn-prim" onClick={restart}>{isDh ? 'Novo formulário' : 'Novo cadastro'}<span className="ms-icon" style={{ fontSize: 18 }}>add</span></button>}
             </div>
           </div>
         )}
