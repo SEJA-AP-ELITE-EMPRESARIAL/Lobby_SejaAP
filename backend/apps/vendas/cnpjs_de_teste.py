@@ -10,6 +10,10 @@ navegador do Lobby: a barreira que não toca no n8n é o Lobby não postar.
   o comprovante quando a venda leva um CNPJ daqui: mostra "Venda de TESTE: nada
   foi enviado" e o payload que teria saído. Nada é gravado (o comprovante é o
   que as métricas contam como venda) e nenhum teto de venda é gasto.
+- O pré-cadastro do Eliteens (TSK-1850), que o SERVIDOR manda ao Eliteens
+  depois da venda: a tela não o pede na venda de teste, a rota o recusa (422)
+  sem gravar, e o envio (`apps.eliteens.cliente.enviar`, por onde passam a rota
+  e o reenvio do cron) não manda corpo com um CNPJ daqui.
 - O SERVIDOR recusa o comprovante (`servicos.emitir`, 422) e a validação do
   n8n (`views.validar_comprovante`, `valido: false`) quando um deles vem no
   corpo. A validação só recebe o `comprovante_valores` (o n8n não repassa o
@@ -53,6 +57,12 @@ RECUSA_DO_COMPROVANTE = (
 )
 RECUSA_DA_VALIDACAO = (
     "CNPJ de teste: a venda de teste não sai do Lobby e não é processada."
+)
+# O pré-cadastro do Eliteens (TSK-1850): a recusa da rota (`apps.eliteens`) e o
+# `ultimo_erro` da linha que o envio deixou de mandar. Começa sempre assim: é o
+# prefixo que o `--incluir-erros` do reenvio deixa de fora.
+RECUSA_DO_PRE_CADASTRO = (
+    "CNPJ de teste: o pré-cadastro não vai ao Eliteens."
 )
 
 # Só a máscara sai (ponto, hífen, barra e espaço), como no `normaliza_cnpj`. O

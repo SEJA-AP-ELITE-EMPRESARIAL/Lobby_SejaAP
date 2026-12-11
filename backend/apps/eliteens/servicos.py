@@ -39,6 +39,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import F, Q
 from django.utils import timezone
 
+from apps.vendas.cnpjs_de_teste import RECUSA_DO_PRE_CADASTRO, cnpj_de_teste_em
 from apps.vendas.models import ComprovanteVenda
 from apps.vendas.servicos import comprovante_assinado
 
@@ -74,6 +75,10 @@ class ComprovanteRecusado(Exception):
 
 class OutraVendaComOMesmoNumero(Exception):
     """O protocolo já tem pré-cadastro, de outra venda (outro comprovante)."""
+
+
+class VendaDeTeste(Exception):
+    """O pré-cadastro leva um CNPJ de teste (TSK-1846): não é gravado nem enviado."""
 
 
 class PreCadastroInvalido(Exception):
@@ -266,7 +271,14 @@ def registrar(corpo, consultor):
 
     O mesmo protocolo de novo devolve a linha que já existe, como está, sem
     outro POST ao Eliteens (quem cuida do pendente é o reenvio).
+
+    Com um CNPJ de teste em qualquer lugar do corpo (TSK-1846; na PJ, o
+    `empresa.cnpj`), `VendaDeTeste` antes de tudo: nada é gravado, nada vai ao
+    Eliteens, e o comprovante nem é olhado. A tela nem chama a rota na venda de
+    teste; quem chega aqui é uma aba antiga ou um POST montado à mão.
     """
+    if cnpj_de_teste_em(corpo):
+        raise VendaDeTeste(RECUSA_DO_PRE_CADASTRO)
     if not isinstance(corpo, dict):
         raise PreCadastroInvalido(["corpo"])
     dados = corpo.get("pre_cadastro")
@@ -365,8 +377,9 @@ def tentar_enviar(pre, teto=TETO_DE_TENTATIVAS):
 
 
 # O `ultimo_erro` do dado que o Eliteens recusou (o `_motivo_da_recusa` do
-# cliente): reenviar não muda nada, e o aluno vai à mão.
-RECUSAS_DE_DADO = ("HTTP 400", "HTTP 413")
+# cliente): reenviar não muda nada, e o aluno vai à mão. E o do CNPJ de teste
+# (TSK-1846), que o envio nunca manda: reenviar também não muda nada.
+RECUSAS_DE_DADO = ("HTTP 400", "HTTP 413", RECUSA_DO_PRE_CADASTRO)
 
 
 def fila_do_reenvio(incluir_erros=False, teto=TETO_DE_TENTATIVAS, agora=None, protocolos=None):
@@ -374,8 +387,10 @@ def fila_do_reenvio(incluir_erros=False, teto=TETO_DE_TENTATIVAS, agora=None, pr
     teto e, com `incluir_erros`, também os `erro` de configuração (a chave, a
     URL, o teto: uma tentativa cada, por pedido de quem corrigiu). Os `erro` de
     DADO (400, 413) não entram: a coordenação os cadastra à mão, e um reenvio
-    depois poderia criar o aluno de novo lá. Com `protocolos`, só esses (o que
-    não foi enviado, de qualquer tipo): é a escolha explícita de quem opera. A
+    depois poderia criar o aluno de novo lá; nem o do CNPJ de teste (TSK-1846),
+    que o envio nunca manda. Com `protocolos`, só esses (o que
+    não foi enviado, de qualquer tipo): é a escolha explícita de quem opera,
+    e mesmo assim o envio não manda o CNPJ de teste (`cliente.enviar`). A
     linha recém-criada fica de fora (`ESPERA_DO_REENVIO`): a rota pode estar
     tentando agora."""
     agora = agora or timezone.now()

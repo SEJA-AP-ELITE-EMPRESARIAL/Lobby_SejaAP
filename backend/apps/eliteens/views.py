@@ -15,6 +15,8 @@ sem ela, 401 antes de tudo). A tela chama depois do sucesso da venda no n8n.
     409  o número já tem o pré-cadastro de OUTRA venda (outro comprovante): os
          dígitos sorteados coincidiram, e nada é gravado (ERROR no log);
     400  o corpo fora da forma (`campos` diz quais): nada é gravado;
+    422  um CNPJ de teste no corpo (TSK-1846): nada é gravado, e nada vai ao
+         Eliteens (a tela nem chama a rota na venda de teste);
     429  o teto por pessoa (`LOBBY_RATE_ELITEENS_PRE_CADASTRO`).
 
 Para a tela, `pendente_envio` é a linha discreta "O cadastro no Eliteens será
@@ -54,6 +56,9 @@ def _resposta(corpo, codigo):
 def pre_cadastro(request):
     try:
         pre, criado = servicos.registrar(request.data, request.user)
+    except servicos.VendaDeTeste as erro:
+        logger.warning("pré-cadastro do Eliteens com CNPJ de teste recusado, sessão de %s", request.user.pk)
+        return _resposta({"erro": str(erro)}, status.HTTP_422_UNPROCESSABLE_ENTITY)
     except servicos.ComprovanteRecusado as erro:
         # Sem dado da venda no log: só o motivo e quem tentou.
         logger.warning("pré-cadastro do Eliteens recusado (%s), sessão de %s", erro, request.user.pk)

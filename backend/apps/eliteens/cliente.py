@@ -44,6 +44,8 @@ from urllib.parse import urlsplit
 
 from django.conf import settings
 
+from apps.vendas.cnpjs_de_teste import RECUSA_DO_PRE_CADASTRO, cnpj_de_teste_em
+
 logger = logging.getLogger(__name__)
 
 CAMINHO = "/api/integracoes/lobby/pre-cadastros/"
@@ -138,7 +140,15 @@ def _id_de(corpo):
 
 
 def enviar(corpo, protocolo=""):
-    """Um POST do `corpo` ao Eliteens. Nunca levanta: devolve o `Resultado`."""
+    """Um POST do `corpo` ao Eliteens. Nunca levanta: devolve o `Resultado`.
+
+    O corpo com um CNPJ de teste (TSK-1846) não sai: `erro`, com o
+    `RECUSA_DO_PRE_CADASTRO`, sem tentar. É o ponto por onde passam a rota e o
+    reenvio do cron, então vale também para a linha gravada antes desta regra.
+    """
+    if cnpj_de_teste_em(corpo):
+        logger.warning("pré-cadastro do Eliteens %s: CNPJ de teste, não enviado", protocolo)
+        return Resultado(ERRO, RECUSA_DO_PRE_CADASTRO)
     ligacao = configuracao()
     if ligacao is None:
         return Resultado(NAO_CONFIGURADO, "integração com o Eliteens sem ELITEENS_URL ou ELITEENS_INTEGRACAO_CHAVE")
