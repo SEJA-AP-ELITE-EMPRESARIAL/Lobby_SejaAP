@@ -29,8 +29,8 @@ A reserva do link da ficha (TSK-1866, `reservado`) nunca é reenviada, nem pelo
 passou de 30 dias (`servicos.VIDA_DA_RESERVA`) sem ser confirmada (a venda
 bloqueada pelo n8n, a que não saiu) é APAGADA a cada passada (não no
 `--listar`), mesmo sem a integração configurada. O `--listar` marca a reserva
-cujo comprovante o n8n VALIDOU: o contrato pode ter saído com o link, e a
-confirmação não chegou ao Lobby (o aluno vai à mão).
+com um comprovante (de qualquer tentativa) que o n8n VALIDOU: o contrato pode
+ter saído com o link, e a confirmação não chegou ao Lobby (o aluno vai à mão).
 
 A saída mostra o protocolo, a situação, as tentativas e o motivo — nunca o
 corpo (é dado pessoal) nem o token da ficha.
@@ -127,19 +127,26 @@ class Command(BaseCommand):
         linhas = list(
             PreCadastroEliteens.objects.exclude(situacao=Situacao.ENVIADO)
             .order_by("situacao", "criado_em")
-            .values_list("protocolo", "situacao", "tentativas", "criado_em", "ultimo_erro", "comprovante")
+            # Sem o corpo (dado pessoal) nem o token: a lista não precisa deles.
+            .only("pk", "protocolo", "situacao", "tentativas", "criado_em", "ultimo_erro", "comprovante", "comprovantes")
         )
-        # A reserva cujo comprovante o n8n validou (TSK-1866): a venda passou
-        # pela validação, e o contrato pode ter saído com o link, mas a
-        # confirmação não chegou. Sem ela o Eliteens não conhece o token.
-        validadas = set(
-            ComprovanteVenda.objects.filter(
-                pk__in=[linha[5] for linha in linhas if linha[1] == Situacao.RESERVADO],
-                consumido_em__isnull=False,
+        # A reserva com um comprovante que o n8n validou (TSK-1866, de qualquer
+        # tentativa): a venda passou pela validação, e o contrato pode ter saído
+        # com o link, mas a confirmação não chegou. Sem ela o Eliteens não
+        # conhece o token.
+        reservas = {
+            linha.pk: servicos.comprovantes_da_linha(linha) for linha in linhas if linha.situacao == Situacao.RESERVADO
+        }
+        validados = {
+            str(pk) for pk in ComprovanteVenda.objects.filter(
+                pk__in=[c for comprovantes in reservas.values() for c in comprovantes], consumido_em__isnull=False,
             ).values_list("pk", flat=True)
-        )
-        for protocolo, situacao, tentativas, criado_em, ultimo_erro, comprovante in linhas:
-            if situacao == Situacao.RESERVADO and comprovante in validadas:
+        }
+        for linha in linhas:
+            protocolo, situacao, tentativas, criado_em, ultimo_erro = (
+                linha.protocolo, linha.situacao, linha.tentativas, linha.criado_em, linha.ultimo_erro,
+            )
+            if reservas.get(linha.pk, set()) & validados:
                 ultimo_erro = AVISO_DA_RESERVA_VALIDADA
             self.stdout.write(
                 f"{protocolo}  {situacao}  {tentativas} tentativa(s)  criado em {timezone.localtime(criado_em):%d/%m/%Y %H:%M}  {ultimo_erro}".rstrip()

@@ -7,16 +7,18 @@ servidor, do fluxo `eliteens` e com o mesmo protocolo).
 `POST /api/venda/eliteens/ficha` — a tela chama no *Finalizar*, depois do
 comprovante e antes do POST ao n8n. Sem o link, a venda não sai.
 
-    Corpo: {"comprovante": "<uuid>.<hmac>", "numero_venda": "ELT-…"}
+    Corpo: {"comprovante": "<uuid>.<hmac>", "numero_venda": "ELT-…",
+            "atendimento": "<o id que a tela sorteia a cada venda>"}
 
     201  {"protocolo", "ficha_url", "ficha_expira_em"}  reservado agora;
-    200  o mesmo, de novo: o mesmo protocolo, da mesma sessão, ainda reservado
-         (o *Finalizar* repetido, com outro comprovante) devolve o MESMO link;
+    200  o mesmo, de novo: o mesmo protocolo, da mesma pessoa e do mesmo
+         atendimento, ainda reservado (o *Finalizar* repetido, com outro
+         comprovante) devolve o MESMO link;
     403  o comprovante não é desta venda (outro protocolo, outro fluxo,
          adulterado, de outro servidor, ou vencido): nada é gravado;
-    409  o número já é de outra venda (reservado por outra pessoa, ou já
-         confirmado): nada muda, e a tela troca o número do contrato;
-    400  o corpo fora da forma;
+    409  o número já é de outra venda (reservado por outra pessoa ou por outro
+         atendimento, ou já confirmado): nada muda, e a tela troca o número;
+    400  o corpo fora da forma (sem o `atendimento`, por exemplo);
     503  sem `ELITEENS_URL` neste servidor (ou fora de https): nada é gravado;
     429  o teto por pessoa (`LOBBY_RATE_ELITEENS_FICHA`).
 
@@ -24,6 +26,7 @@ comprovante e antes do POST ao n8n. Sem o link, a venda não sai.
 venda no n8n, com o comprovante que foi ao n8n (o da última reserva).
 
     Corpo: {"comprovante": "<uuid>.<hmac>", "pre_cadastro": {…preCadastroDoEliteens…}}
+    (o comprovante é o que foi ao n8n: um dos que a reserva guardou)
 
     201  {"protocolo", "situacao"}  a reserva confirmada agora; a situação é a da
          primeira tentativa (`enviado`, `pendente_envio` ou `erro`);

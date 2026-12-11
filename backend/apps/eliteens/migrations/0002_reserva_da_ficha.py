@@ -1,6 +1,7 @@
 """
 A reserva do link da ficha do Eliteens (TSK-1866): a situação nova `reservado`
-e três colunas vazias (o token, a validade e quem reservou).
+e cinco colunas vazias (o token, a validade, quem reservou, o atendimento da
+tela e os comprovantes das tentativas).
 
 Só acrescenta: as linhas que já existem (da TSK-1850) ficam como estão, com as
 colunas novas em branco, e o reenvio as trata como antes. Desfazer
@@ -20,6 +21,16 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
+        migrations.AddField(
+            model_name='precadastroeliteens',
+            name='atendimento',
+            field=models.CharField(blank=True, default='', max_length=64, verbose_name='atendimento da reserva'),
+        ),
+        migrations.AddField(
+            model_name='precadastroeliteens',
+            name='comprovantes',
+            field=models.JSONField(blank=True, default=list, verbose_name='comprovantes das tentativas'),
+        ),
         migrations.AddField(
             model_name='precadastroeliteens',
             name='ficha_expira_em',

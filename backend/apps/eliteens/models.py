@@ -62,6 +62,16 @@ class PreCadastroEliteens(models.Model):
     # Na reserva (TSK-1866), o comprovante do último *Finalizar*: a cada nova
     # tentativa a tela traz outro, e o que vai ao n8n é o dela.
     comprovante = models.UUIDField("comprovante da venda")
+    # Os comprovantes de TODAS as tentativas desta reserva (TSK-1866), em texto:
+    # um *Finalizar* que a tela deu por perdido pode ter chegado ao n8n, e a
+    # confirmação e o `--listar` reconhecem qualquer um deles. Só entra aqui o
+    # comprovante da mesma pessoa e do mesmo atendimento (`atendimento`).
+    comprovantes = models.JSONField("comprovantes das tentativas", default=list, blank=True)
+    # O atendimento da tela que reservou (TSK-1866): um id sorteado no
+    # navegador, o mesmo nos *Finalizar* repetidos e outro a cada venda nova. O
+    # mesmo número de outro atendimento (os cinco dígitos sorteados de novo,
+    # até pela mesma pessoa) não leva o link desta venda: é 409.
+    atendimento = models.CharField("atendimento da reserva", max_length=64, blank=True, default="")
     corpo = models.JSONField("corpo enviado ao Eliteens", help_text="Vazio na reserva e depois de enviado.")
     # O link da ficha do participante (TSK-1866): `{ELITEENS_URL}/ficha/<token>`.
     # O token (`secrets.token_urlsafe(32)`, 43 letras) é segredo: fora do Admin

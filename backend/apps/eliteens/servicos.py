@@ -6,20 +6,22 @@ O CAMINHO
 
 1. No *Finalizar*, a tela pede o comprovante da venda e, ANTES do n8n, a
    reserva do link da ficha: `POST /api/venda/eliteens/ficha`, com a sessão, o
-   comprovante e o número da venda (`reservar_ficha`). Aqui: o comprovante tem
+   comprovante, o número da venda e o id do atendimento da tela
+   (`reservar_ficha`). Aqui: o comprovante tem
    de ser DESTA venda (assinado por este servidor, do fluxo `eliteens`, com o
    mesmo protocolo e ainda na validade), e a linha nasce `reservado`, com o
    token (`secrets.token_urlsafe(32)`) e a validade (30 dias da venda). A
    resposta é o `ficha_url` (`{ELITEENS_URL}/ficha/<token>`) e a
    `ficha_expira_em`, que vão no `participante` do JSON do n8n: o link chega à
-   família junto com o contrato. O mesmo protocolo, da mesma pessoa, devolve
-   sempre o mesmo link (o *Finalizar* pode ser repetido, com outro comprovante);
-   de outra pessoa, ou já confirmado, é 409 — nunca o link de outra família.
+   família junto com o contrato. O mesmo protocolo, da mesma pessoa e do mesmo
+   atendimento, devolve sempre o mesmo link (o *Finalizar* pode ser repetido,
+   com outro comprovante); de outra pessoa, de outro atendimento, ou já
+   confirmado, é 409 — nunca o link de outra família.
    Sem link (a reserva falhou), a tela NÃO manda a venda ao n8n.
 2. A venda vai ao n8n pelo navegador, como sempre (com o comprovante).
 3. Com o sucesso, a tela chama `POST /api/venda/eliteens/pre-cadastro` com a
    sessão, o `preCadastroDoEliteens(d, protocolo)` e o comprovante que foi ao
-   n8n (`registrar`): o mesmo da última reserva. Sem reserva, 409 e nada é
+   n8n (`registrar`): um dos comprovantes da reserva. Sem reserva, 409 e nada é
    gravado (uma aba de antes da TSK-1866). A trava NÃO prova que o n8n aceitou
    a venda (um consultor pode emitir um comprovante e chamar a rota direto): o
    comprovante que o n8n não validou passa, com um WARNING no log, e a
@@ -80,6 +82,12 @@ VIDA_DO_LINK = datetime.timedelta(days=30)
 VIDA_DA_RESERVA = datetime.timedelta(days=30)
 # `secrets.token_urlsafe(32)`: 43 letras de [A-Za-z0-9_-]; o Eliteens aceita de 43 a 128.
 BYTES_DO_TOKEN = 32
+# O id do atendimento que a tela sorteia (`idDoAtendimentoEliteens`, 32 letras
+# hexadecimais), com folga para outro formato.
+_ATENDIMENTO = re.compile(r"[A-Za-z0-9_-]{16,64}")
+# Quantos comprovantes uma reserva guarda (um por *Finalizar*; o teto por
+# pessoa da rota já é de 60 por hora): só para a lista não crescer sem fim.
+MAX_COMPROVANTES_DA_RESERVA = 50
 
 ORIGENS = ("pro", "externo")
 MODALIDADES = ("completa", "online", "presencial")
@@ -355,14 +363,21 @@ def reservar_ficha(corpo, consultor):
     `ELITEENS_URL`, `FichaNaoConfigurada`) e o comprovante, que tem de ser
     desta venda e ainda estar na validade (é o do *Finalizar* de agora).
 
-    O mesmo protocolo de novo, da mesma pessoa e ainda `reservado`, devolve a
-    MESMA reserva (o mesmo token e a mesma validade), e guarda o comprovante
-    novo: é ele que vai ao n8n, e que a confirmação vai trazer. De outra pessoa,
-    ou já confirmado, é `OutraVendaComOMesmoNumero` (409), sem mexer em nada:
-    o link da ficha de uma família nunca vai ao contrato de outra.
+    O mesmo protocolo de novo, da mesma pessoa, do mesmo atendimento da tela
+    (o `atendimento`, sorteado no navegador a cada venda) e ainda `reservado`,
+    devolve a MESMA reserva (o mesmo token e a mesma validade), e guarda o
+    comprovante novo: é ele que vai ao n8n, e que a confirmação vai trazer (a
+    lista `comprovantes` guarda os de antes, que talvez também tenham chegado
+    lá). De outra pessoa, de outro atendimento (outra venda da mesma pessoa que
+    sorteou o mesmo número) ou já confirmado, é `OutraVendaComOMesmoNumero`
+    (409), sem mexer em nada: o link da ficha de uma família nunca vai ao
+    contrato de outra.
     """
     if not isinstance(corpo, dict):
         raise PreCadastroInvalido(["corpo"])
+    atendimento = corpo.get("atendimento")
+    if not isinstance(atendimento, str) or not _ATENDIMENTO.fullmatch(atendimento):
+        raise PreCadastroInvalido(["atendimento"])
     base = cliente.url_base()
     if base is None:
         raise FichaNaoConfigurada()
@@ -384,28 +399,41 @@ def reservar_ficha(corpo, consultor):
                     ficha_token=secrets.token_urlsafe(BYTES_DO_TOKEN),
                     ficha_expira_em=comprovante.emitido_em + VIDA_DO_LINK,
                     reservado_por=consultor,
+                    atendimento=atendimento,
+                    comprovantes=[str(comprovante.pk)],
                 )
             return reserva, base, True
         except IntegrityError:
             existente = _gravado(comprovante.protocolo)
             if existente is None:
                 raise
-    return _a_mesma_reserva(existente, comprovante, consultor), base, False
+    return _a_mesma_reserva(existente, comprovante, consultor, atendimento), base, False
 
 
-def _a_mesma_reserva(existente, comprovante, consultor):
+def _a_mesma_reserva(existente, comprovante, consultor, atendimento):
     """A reserva que já existe, se ela é da mesma venda repetindo o *Finalizar*:
-    ainda `reservado` e da mesma pessoa. Guarda o comprovante novo."""
-    if existente.situacao == Situacao.RESERVADO and existente.reservado_por_id == getattr(consultor, "pk", None):
-        if existente.comprovante != comprovante.pk:
-            trocou = PreCadastroEliteens.objects.filter(pk=existente.pk, situacao=Situacao.RESERVADO).update(
-                comprovante=comprovante.pk, atualizado_em=timezone.now(),
-            )
-            existente.refresh_from_db()
-            if trocou:
-                return existente
-        else:
+    ainda `reservado`, da mesma pessoa e do mesmo atendimento da tela. Guarda o
+    comprovante novo (e o acrescenta à lista das tentativas)."""
+    if (
+        existente.situacao == Situacao.RESERVADO
+        and existente.reservado_por_id == getattr(consultor, "pk", None)
+        and existente.atendimento == atendimento
+    ):
+        if existente.comprovante == comprovante.pk:
             return existente
+        with transaction.atomic():
+            linha = (
+                PreCadastroEliteens.objects.select_for_update()
+                .filter(pk=existente.pk, situacao=Situacao.RESERVADO)
+                .first()
+            )
+            if linha is not None:
+                novo = str(comprovante.pk)
+                linha.comprovantes = [c for c in linha.comprovantes if c != novo][-(MAX_COMPROVANTES_DA_RESERVA - 1):]
+                linha.comprovantes.append(novo)
+                linha.comprovante = comprovante.pk
+                linha.save(update_fields=["comprovante", "comprovantes", "atualizado_em"])
+                return linha
     logger.error(
         "reserva da ficha do Eliteens %s: o número já é de outra venda (%s); nada foi reservado",
         existente.protocolo, existente.situacao,
@@ -417,11 +445,14 @@ def registrar(corpo, consultor):
     """Confirma a reserva desta venda, depois do n8n, e tenta enviar. Devolve
     `(pre_cadastro, confirmado_agora)`.
 
-    A reserva tem de existir (senão `SemReserva`, sem gravar nada) e ser do
-    mesmo comprovante que foi ao n8n (o da última reserva); outro comprovante
-    com o mesmo número é outra venda (`OutraVendaComOMesmoNumero`). A mesma
-    confirmação de novo devolve a linha como está, sem outro POST ao Eliteens
-    (quem cuida do pendente é o reenvio).
+    A reserva tem de existir (senão `SemReserva`, sem gravar nada) e o
+    comprovante tem de ser um dos dela (o da última reserva, ou o de um
+    *Finalizar* anterior do mesmo atendimento, que talvez tenha chegado ao n8n
+    apesar do erro na tela); outro comprovante com o mesmo número é outra venda
+    (`OutraVendaComOMesmoNumero`). A confirmação grava o comprovante que ela
+    trouxe (o pagamento e a data da venda saem dele). A confirmação de novo,
+    com qualquer comprovante da reserva, devolve a linha como está, sem outro
+    POST ao Eliteens (quem cuida do pendente é o reenvio).
 
     Com um CNPJ de teste em qualquer lugar do corpo (TSK-1846; na PJ, o
     `empresa.cnpj`), `VendaDeTeste` antes de tudo: nada é gravado, nada vai ao
@@ -471,11 +502,12 @@ def registrar(corpo, consultor):
             "(/api/venda/validar); confira a venda. Sessão de %s",
             comprovante.protocolo, getattr(consultor, "pk", None),
         )
-    # Pelo banco, e só se ainda estiver reservada com este comprovante: dois
-    # pedidos juntos da mesma venda, um confirma e o outro acha a linha.
-    confirmou = PreCadastroEliteens.objects.filter(
-        pk=reserva.pk, situacao=Situacao.RESERVADO, comprovante=comprovante.pk,
-    ).update(situacao=Situacao.PENDENTE_ENVIO, corpo=corpo_do_eliteens, atualizado_em=timezone.now())
+    # Pelo banco, e só se ainda estiver reservada: dois pedidos juntos da mesma
+    # venda, um confirma e o outro acha a linha.
+    confirmou = PreCadastroEliteens.objects.filter(pk=reserva.pk, situacao=Situacao.RESERVADO).update(
+        situacao=Situacao.PENDENTE_ENVIO, corpo=corpo_do_eliteens, comprovante=comprovante.pk,
+        atualizado_em=timezone.now(),
+    )
     reserva.refresh_from_db()
     if not confirmou:
         return _a_mesma_venda(reserva, comprovante), False
@@ -490,12 +522,19 @@ def _gravado(protocolo):
     return PreCadastroEliteens.objects.filter(protocolo=protocolo).first()
 
 
+def comprovantes_da_linha(linha):
+    """Os comprovantes da linha, em texto: os das tentativas da reserva
+    (TSK-1866) e o atual (o único, nas linhas de antes da TSK-1866)."""
+    return {str(linha.comprovante), *linha.comprovantes}
+
+
 def _a_mesma_venda(existente, comprovante):
-    """A linha que já existe, se ela é desta venda (o mesmo comprovante: a tela
-    repetindo). Outro comprovante com o mesmo número é OUTRA venda: os cinco
-    dígitos sorteados do protocolo coincidiram. Devolver a linha da primeira
-    calaria o segundo aluno; o 409 faz a tela pedir para avisar a coordenação."""
-    if existente.comprovante != comprovante.pk:
+    """A linha que já existe, se ela é desta venda (um comprovante dela: a tela
+    repetindo, ou um *Finalizar* anterior do mesmo atendimento). Outro
+    comprovante com o mesmo número é OUTRA venda: os cinco dígitos sorteados do
+    protocolo coincidiram. Devolver a linha da primeira calaria o segundo
+    aluno; o 409 faz a tela pedir para avisar a coordenação."""
+    if str(comprovante.pk) not in comprovantes_da_linha(existente):
         logger.error(
             "pré-cadastro do Eliteens %s: outra venda com o mesmo número (outro comprovante); "
             "o segundo aluno não foi gravado",

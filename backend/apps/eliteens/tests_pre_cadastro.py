@@ -50,6 +50,9 @@ from .para_testes import CHAVE, ComEliteensFalso
 ROTA = "/api/venda/eliteens/pre-cadastro"
 ROTA_DA_FICHA = "/api/venda/eliteens/ficha"
 PROTOCOLO = "ELT-261210312345"
+# O id do atendimento que a tela sorteia a cada venda (`idDoAtendimentoEliteens`).
+ATENDIMENTO = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+OUTRO_ATENDIMENTO = "aa11bb22cc33dd44ee55ff6677889900"
 Situacao = PreCadastroEliteens.Situacao
 
 JOVEM = "Caio Fagundes Albuquerque"
@@ -116,15 +119,16 @@ class Base(ComEliteensFalso, TestCase):
         ComprovanteVenda.objects.filter(pk=token.split(".")[0]).update(consumido_em=timezone.now())
         return token
 
-    def reserva(self, comprovante, protocolo=PROTOCOLO, usuario=None):
-        return cliente_logado(usuario or self.consultor).post(
-            ROTA_DA_FICHA, {"comprovante": comprovante, "numero_venda": protocolo}, format="json",
-        )
+    def reserva(self, comprovante, protocolo=PROTOCOLO, usuario=None, atendimento=ATENDIMENTO):
+        corpo = {"comprovante": comprovante, "numero_venda": protocolo}
+        if atendimento is not None:
+            corpo["atendimento"] = atendimento
+        return cliente_logado(usuario or self.consultor).post(ROTA_DA_FICHA, corpo, format="json")
 
-    def reservado(self, protocolo=PROTOCOLO, usuario=None, **venda):
+    def reservado(self, protocolo=PROTOCOLO, usuario=None, atendimento=ATENDIMENTO, **venda):
         """Um comprovante novo e a reserva com ele (201 ou 200). Devolve o token do comprovante."""
         token = self.comprovante(protocolo, usuario, **venda)
-        resposta = self.reserva(token, protocolo, usuario)
+        resposta = self.reserva(token, protocolo, usuario, atendimento)
         self.assertIn(resposta.status_code, (200, 201), resposta.content)
         return token
 
@@ -200,9 +204,41 @@ class ReservaTest(Base):
         self.assertEqual(a.json(), c.json())
         pre = PreCadastroEliteens.objects.get()
         # O comprovante guardado é o do último Finalizar: é ele que vai ao n8n.
+        # E a lista guarda os dois: o primeiro talvez também tenha chegado lá.
         self.assertEqual(str(pre.comprovante), segundo.split(".")[0])
+        self.assertEqual(pre.comprovantes, [primeiro.split(".")[0], segundo.split(".")[0]])
+        self.assertEqual(pre.atendimento, ATENDIMENTO)
         self.assertEqual(pre.situacao, Situacao.RESERVADO)
         self.assertEqual(self.recebidas, [])
+
+    def test_outra_venda_da_mesma_pessoa_com_o_mesmo_numero_recebe_409_e_nao_o_link(self):
+        """Duas vendas da mesma pessoa que sortearam o mesmo número (outro
+        atendimento da tela), com a primeira ainda reservada (a confirmação se
+        perdeu, ou a venda foi bloqueada): a segunda família não leva o link da
+        primeira. O 409 faz a tela trocar o número."""
+        primeira = self.reserva(self.comprovante()).json()
+        token = self.comprovante()
+        with self.assertLogs("apps.eliteens.servicos", level="ERROR") as logs:
+            resposta = self.reserva(token, atendimento=OUTRO_ATENDIMENTO)
+
+        self.assertEqual(resposta.status_code, 409, resposta.content)
+        self.assertEqual(resposta.json()["motivo"], "numero_de_outra_venda")
+        pre = PreCadastroEliteens.objects.get()
+        self.assertNotIn(pre.ficha_token, resposta.content.decode())
+        self.assertNotIn(pre.ficha_token, " ".join(logs.output))
+        # Nada mudou na reserva da primeira venda.
+        self.assertEqual((pre.atendimento, len(pre.comprovantes)), (ATENDIMENTO, 1))
+        self.assertNotEqual(str(pre.comprovante), token.split(".")[0])
+        self.assertEqual(self.reserva(self.comprovante()).json(), primeira)
+
+    def test_sem_o_atendimento_ou_fora_da_forma_400_e_nada_gravado(self):
+        token = self.comprovante()
+        for atendimento in (None, "", "curto", "x" * 65, "com espaço 0123456789", 123, ["a" * 32]):
+            with self.subTest(atendimento=atendimento), self.assertLogs("apps.eliteens", level="WARNING"):
+                resposta = self.reserva(token, atendimento=atendimento)
+                self.assertEqual(resposta.status_code, 400, resposta.content)
+                self.assertEqual(resposta.json()["campos"], ["atendimento"])
+        self.assertNadaGravado()
 
     def test_protocolos_diferentes_tem_links_diferentes(self):
         a = self.reserva(self.comprovante()).json()["ficha_url"]
@@ -311,9 +347,11 @@ class ReservaTest(Base):
     def test_duas_reservas_juntas_da_mesma_venda_um_link(self):
         """A corrida: a segunda não acha a linha, bate no índice único e acha."""
         token = self.comprovante()
+        antes = uuid.uuid4()
         primeira = PreCadastroEliteens.objects.create(
-            protocolo=PROTOCOLO, comprovante=uuid.uuid4(), corpo={}, situacao=Situacao.RESERVADO,
+            protocolo=PROTOCOLO, comprovante=antes, corpo={}, situacao=Situacao.RESERVADO,
             ficha_token="t" * 43, ficha_expira_em=timezone.now(), reservado_por=self.consultor,
+            atendimento=ATENDIMENTO, comprovantes=[str(antes)],
         )
         real = servicos._gravado
         with mock.patch.object(servicos, "_gravado", side_effect=[None, real(PROTOCOLO)]):
@@ -538,15 +576,31 @@ class ComprovanteTest(Base):
         for dado in (JOVEM, CONTRATANTE_PF["email"]):
             self.assertNotIn(dado, aviso)
 
-    def test_o_comprovante_de_uma_reserva_anterior_nao_confirma(self):
-        """O Finalizar repetido trocou o comprovante da reserva: o que foi ao n8n
-        é o novo, e o de antes é de uma tentativa que não saiu."""
+    def test_o_comprovante_de_um_finalizar_anterior_do_mesmo_atendimento_confirma(self):
+        """O Finalizar repetido trocou o comprovante da reserva, mas o de antes
+        talvez tenha chegado ao n8n (a tela desistiu da resposta): ele também é
+        da reserva, e confirma. O comprovante que nunca foi reservado, não."""
         antigo = self.reservado()
-        self.reservado()
+        novo = self.reservado()
+        alheio = self.validado(self.comprovante())
         with self.assertLogs("apps.eliteens.servicos", level="ERROR"):
-            resposta = self.envia(pre_pf(), self.validado(antigo))
-        self.assertEqual(resposta.status_code, 409, resposta.content)
+            self.assertEqual(self.envia(pre_pf(), alheio).status_code, 409)
         self.assertSoAReserva()
+
+        resposta = self.envia(pre_pf(), self.validado(antigo))
+
+        self.assertEqual(resposta.status_code, 201, resposta.content)
+        pre = PreCadastroEliteens.objects.get()
+        self.assertEqual(pre.situacao, Situacao.ENVIADO)
+        # A linha fica com o comprovante que confirmou: o da venda que o n8n aceitou.
+        self.assertEqual(str(pre.comprovante), antigo.split(".")[0])
+        emitido = ComprovanteVenda.objects.get(pk=antigo.split(".")[0]).emitido_em
+        self.assertEqual(self.recebidas[0]["corpo"]["vendido_em"], timezone.localtime(emitido).isoformat(timespec="seconds"))
+        # O outro Finalizar também chegou: a confirmação dele acha a mesma linha, sem outro POST.
+        repetida = self.envia(pre_pf(), self.validado(novo))
+        self.assertEqual(repetida.status_code, 200, repetida.content)
+        self.assertEqual(repetida.json(), {"protocolo": PROTOCOLO, "situacao": Situacao.ENVIADO})
+        self.assertEqual(len(self.recebidas), 1)
 
 
 class FormaTest(Base):
@@ -920,7 +974,10 @@ class ReenvioTest(Base):
     def test_listar_marca_a_reserva_que_o_n8n_validou(self):
         # Uma reserva cujo comprovante o n8n validou (a confirmação não chegou ao
         # Lobby: o contrato pode ter saído com o link), e uma que ele não viu.
+        # O validado pode ser o de um Finalizar anterior (a tela desistiu dele, e
+        # o de depois não chegou): conta do mesmo jeito.
         self.validado(self.reservado(protocolo="ELT-261210300005"))
+        self.reservado(protocolo="ELT-261210300005")
         self.reservado(protocolo="ELT-261210300006")
         saida, _ = self.reenvia("--listar")
         validada = next(linha for linha in saida.splitlines() if linha.startswith("ELT-261210300005"))
