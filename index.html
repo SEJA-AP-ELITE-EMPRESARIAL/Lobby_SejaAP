@@ -720,7 +720,10 @@ function criaEnviaEsta(atendimento, vendaNoAr) {
 // - 'nao_gravado': o Lobby não gravou — sem comprovante (o backend fora na
 //   hora da venda), o Lobby sem responder, recusando (outra venda com o mesmo
 //   número), a sessão que caiu ou trocou. Aí ninguém reenvia, e a tela também
-//   pede para avisar a coordenação.
+//   pede para avisar a coordenação;
+// - 'venda_de_teste': o pré-cadastro leva um CNPJ de teste (TSK-1846, a empresa
+//   da PJ): nem sai daqui. O Finalizar nem chama esta função na venda de teste;
+//   é a segunda trava, e o backend recusa do mesmo jeito.
 //
 // Sem `apiFetch`, de propósito, como o sinal de presença: o 401 daqui não
 // derruba a sessão nem tira o consultor da tela de sucesso. `geracao` é a da
@@ -735,6 +738,7 @@ const ELITEENS_PRE_CADASTRO_TEMPO_MAXIMO_MS = 20 * 1000;
 const esperaDoPreCadastro = (ms) => new Promise((ok) => setTimeout(ok, ms));
 async function enviaPreCadastroEliteens(preCadastro, comprovante, geracao = sessaoLobby.geracao, espera = esperaDoPreCadastro) {
   try {
+    if (cnpjDeTesteNaVenda(preCadastro)) return 'venda_de_teste';
     if (!comprovante) return 'nao_gravado';
     for (let tentativa = 0; tentativa <= ELITEENS_PRE_CADASTRO_ESPERAS_MS.length; tentativa += 1) {
       if (tentativa > 0) await espera(ELITEENS_PRE_CADASTRO_ESPERAS_MS[tentativa - 1]);
@@ -1162,11 +1166,15 @@ function cnpjDeTesteNaVenda(...objetos) {
 }
 // O que `enviaVenda` devolve no lugar da resposta do n8n. Uma classe, e não uma
 // chave no objeto: a resposta do n8n vem de um JSON e nunca é uma instância dela.
+// `outros`: o que mais teria saído depois da venda, e também não saiu (o
+// pré-cadastro do Eliteens, que o Finalizar dele acrescenta): `{ rotulo,
+// destino, payload }`, para a tela de teste mostrar.
 class VendaDeTeste {
   constructor({ cnpj, destino, payload }) {
     this.cnpj = cnpj;
     this.destino = destino || '';
     this.payload = payload;
+    this.outros = [];
   }
 }
 // O selo da consulta do CNPJ que deu certo: a Receita, ou o nome de teste (o
@@ -5099,19 +5107,30 @@ function App({ motivoAoAbrir }) {
       const enviada = await enviaEsta({ url: ELITEENS_SEND_WEBHOOK_URL, payload, valores, geracao }, protocolo);
       if (!enviada) return;
       const desta = atendimento.current;
+      // A venda com CNPJ de teste (TSK-1846) não saiu, e o pré-cadastro do aluno
+      // também não sai (o backend o recusaria): a tela de teste o mostra junto do
+      // payload, como o que teria ido ao Lobby depois da venda.
+      const deTeste = enviada.resposta instanceof VendaDeTeste;
+      if (deTeste) {
+        enviada.resposta.outros.push({
+          rotulo: 'O pré-cadastro do aluno no Eliteens',
+          destino: ELITEENS_PRE_CADASTRO_ROTA,
+          payload: { comprovante: null, pre_cadastro: preCadastro },
+        });
+      }
       // A venda que o n8n BLOQUEOU (o comprovante não confere) responde 200 com
       // `received: false`: não vira aluno no Eliteens, e a tela pede para avisar
       // a coordenação (se a venda for liberada, o aluno é cadastrado à mão).
       const bloqueada = vendaBloqueadaNoN8n(enviada.resposta);
       // O comprovante é o que foi ao n8n com a venda (`enviaVenda` o pôs no payload).
-      if (!bloqueada) {
+      if (!bloqueada && !deTeste) {
         enviaPreCadastroEliteens(preCadastro, payload.comprovante, geracao).then((situacao) => {
           if (desta === atendimento.current) patch({ eltPreCadastro: situacao });
         });
       }
       patch({
         screen: 'success', response: enviada.resposta || {}, protocol: protocolo, sendState: 'idle', autorizacao: null,
-        eltPreCadastro: bloqueada ? 'bloqueada' : 'enviando',
+        eltPreCadastro: deTeste ? null : bloqueada ? 'bloqueada' : 'enviando',
         // Retrato do que saiu, para a tela de sucesso.
         eltEnviado: {
           contratante: payload.contratante.nome,
@@ -8137,6 +8156,17 @@ function App({ motivoAoAbrir }) {
                 Para <code>{vendaDeTeste.destino || 'o webhook do n8n (ainda não configurado)'}</code>. O comprovante vai vazio, com <code>comprovante_erro: "venda_de_teste"</code>: na venda de verdade, ele vem do servidor.
               </p>
               <pre data-payload-de-teste style={{ margin: 0, maxHeight: '52vh', overflow: 'auto', padding: '14px 16px', borderRadius: 10, background: 'var(--surface-elevated)', border: '1px solid var(--border-light)', font: "400 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace", color: 'var(--text-secondary)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{JSON.stringify(vendaDeTeste.payload, null, 2)}</pre>
+              {/* O que mais teria saído depois da venda (o pré-cadastro do
+                  Eliteens, TSK-1850): também não saiu. */}
+              {vendaDeTeste.outros.map((outro) => (
+                <div key={outro.destino} data-outro-de-teste={outro.destino} style={{ marginTop: 22 }}>
+                  <div className="sec-title" style={{ marginBottom: 6 }}>{outro.rotulo}, que também não saiu</div>
+                  <p style={{ font: '400 12.5px/1.5 var(--font-secondary)', color: 'var(--text-muted)', margin: '0 0 10px', overflowWrap: 'anywhere' }}>
+                    Para <code>{outro.destino}</code>, que o mandaria adiante. Na venda de teste, nem o pedido sai, e o servidor o recusaria.
+                  </p>
+                  <pre style={{ margin: 0, maxHeight: '40vh', overflow: 'auto', padding: '14px 16px', borderRadius: 10, background: 'var(--surface-elevated)', border: '1px solid var(--border-light)', font: "400 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace", color: 'var(--text-secondary)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{JSON.stringify(outro.payload, null, 2)}</pre>
+                </div>
+              ))}
             </div>
             <div style={{ display: 'flex', gap: 12, justifyContent: 'center' }}>
               <button className="btn-prim" onClick={restart}>{isDh ? 'Novo formulário' : 'Novo cadastro'}<span className="ms-icon" style={{ fontSize: 18 }}>add</span></button>

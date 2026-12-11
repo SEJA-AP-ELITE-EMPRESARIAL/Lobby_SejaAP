@@ -47,6 +47,8 @@ const EXPOSTOS = [
   'cnpjDeTesteNaVenda', 'VendaDeTeste', 'seloDaConsultaDoCnpj', 'CNPJS_DE_TESTE_ROTA',
   'isCNPJ', 'fetchCnpj', 'payloadDoCasais', 'valoresDoCasais', 'payloadDoEliteens', 'valoresDoEliteens',
   'conferenciaVaziaCasais', 'vendaEliteensEmBranco',
+  // O pré-cadastro do Eliteens (TSK-1850), que vai ao Lobby depois da venda.
+  'preCadastroDoEliteens', 'enviaPreCadastroEliteens', 'ELITEENS_PRE_CADASTRO_ROTA',
 ];
 
 const FALSO_1 = '11.111.111/1000-00';
@@ -64,6 +66,9 @@ const LISTA = {
 const WEBHOOK = 'https://n8n.sejaap.com.br/webhook/onboarding-cliente-elite';
 // O webhook da consulta mora no topo do index.html, fora dos trechos: vem de lá.
 const CNPJ_WEBHOOK_URL = (html.match(/^const CNPJ_WEBHOOK_URL = '([^']+)';/m) || [])[1];
+// O webhook de envio do Eliteens, ligado na TSK-1850: também do topo do index.html.
+const ELITEENS_WEBHOOK = (html.match(/^const ELITEENS_SEND_WEBHOOK_URL = '([^']+)';/m) || [])[1];
+assert.equal(ELITEENS_WEBHOOK, 'https://n8n.sejaap.com.br/webhook/onboarding-cliente-eliteens');
 assert.equal(CNPJ_WEBHOOK_URL, 'https://n8n.sejaap.com.br/webhook/brasilapi-cnpj');
 const resposta = (status, corpo) => ({
   status, ok: status >= 200 && status < 300,
@@ -426,4 +431,80 @@ test('Eliteens na PJ com o falso: o bloco assinado leva o cnpj, e a venda não s
   const enviada = await l.enviaVenda({ url: '', payload, valores, geracao: l.sessaoLobby.geracao });
   assert.ok(enviada instanceof l.VendaDeTeste);
   assert.equal(l.fetch.chamadas.length, 0);
+});
+
+// ----- o Eliteens: a venda e o pré-cadastro (TSK-1850) ---------------------------
+
+const AGORA = new Date(2026, 11, 10, 9, 0, 0);
+const PROTOCOLO_ELT = 'ELT-261210312345';
+// Uma venda do Eliteens pronta, contratante empresa (PJ) com este CNPJ, ou
+// pessoa física (`tipo: 'PF'`) com o CNPJ que sobrou digitado.
+function vendaEliteens(l, cnpj, { tipo = 'PJ' } = {}) {
+  return {
+    ...l.vendaEliteensEmBranco(),
+    eltTipoPessoa: tipo, cnpj, cnpjStatus: 'done', razaoSocial: 'Empresa Teste 2',
+    eltNome: 'Renata Fagundes Albuquerque', eltCpf: '775.927.214-65',
+    eltEmail: 'financeiro@exemplo.invalid', eltTelefone: '(48) 3222-1100',
+    cep: '88010-001', endereco: 'Rua Felipe Schmidt', numero: '515', bairro: 'Centro', cidade: 'Florianópolis', estado: 'SC',
+    eltParNome: 'Caio Fagundes Albuquerque', eltParNascimento: '2011-03-15', eltParEmail: 'caio@exemplo.invalid',
+    eltRespNome: 'Marcos Fagundes Albuquerque', eltRespWhatsapp: '(48) 99123-7654', eltRespEmail: 'marcos@exemplo.invalid',
+    eltOrigem: 'externo', eltModalidade: 'presencial', eltTurmaInicio: '2027-02-01',
+  };
+}
+// O Lobby no ar: a rota do pré-cadastro grava e o Eliteens recebe; o n8n recebe.
+function regraDoEliteens(url) {
+  if (url === '/api/venda/eliteens/pre-cadastro') return resposta(201, { protocolo: PROTOCOLO_ELT, situacao: 'enviado' });
+  return regraPadrao(url);
+}
+const semEspera = async () => {};
+
+test('Eliteens na PJ com o CNPJ de teste: nem o webhook do n8n nem o pré-cadastro saem', async () => {
+  for (const cnpj of [FALSO_2, NO_PAPEL_DO_REAL]) {
+    const l = lobby({ regra: regraDoEliteens });
+    const venda = vendaEliteens(l, cnpj);
+    const payload = l.payloadDoEliteens(venda, PROTOCOLO_ELT, AGORA);
+    const valores = l.valoresDoEliteens(payload, 'produtos', 'eliteens');
+    const pre = l.preCadastroDoEliteens(venda, PROTOCOLO_ELT, AGORA);
+    assert.equal(pre.empresa.cnpj, cnpj.replace(/\D/g, ''));
+
+    const enviada = await l.enviaVenda({ url: ELITEENS_WEBHOOK, payload, valores, geracao: l.sessaoLobby.geracao });
+    assert.ok(enviada instanceof l.VendaDeTeste, cnpj);
+    assert.equal(enviada.destino, ELITEENS_WEBHOOK);
+    // O Finalizar acrescenta o pré-cadastro aqui, para a tela de teste.
+    assert.deepEqual(enviada.outros, []);
+    // A segunda trava: chamado mesmo assim (e com um comprovante), não sai.
+    assert.equal(await l.enviaPreCadastroEliteens(pre, 'uuid.hmac', l.sessaoLobby.geracao, semEspera), 'venda_de_teste');
+    assert.deepEqual(l.fetch.chamadas, [], cnpj);
+  }
+});
+
+test('Eliteens na PJ de verdade: a venda vai ao n8n, e o pré-cadastro à rota do Lobby, como sempre', async () => {
+  const l = lobby({ regra: regraDoEliteens });
+  const venda = vendaEliteens(l, DE_VERDADE);
+  const payload = l.payloadDoEliteens(venda, PROTOCOLO_ELT, AGORA);
+  const valores = l.valoresDoEliteens(payload, 'produtos', 'eliteens');
+  const pre = l.preCadastroDoEliteens(venda, PROTOCOLO_ELT, AGORA);
+
+  assert.deepEqual(await l.enviaVenda({ url: ELITEENS_WEBHOOK, payload, valores, geracao: l.sessaoLobby.geracao }), { received: true });
+  assert.equal(await l.enviaPreCadastroEliteens(pre, payload.comprovante, l.sessaoLobby.geracao, semEspera), 'enviado');
+  const [chamada] = l.fetch.para(l.ELITEENS_PRE_CADASTRO_ROTA);
+  assert.deepEqual(chamada.corpo, { comprovante: 'uuid.hmac', pre_cadastro: pre });
+  assert.equal(chamada.corpo.pre_cadastro.empresa.cnpj, '22122190000152');
+  assert.equal(n8n(l).length, 1);
+});
+
+test('Eliteens na PF (vendido por CPF): o CNPJ de teste que sobrou digitado não vai, e tudo sai', async () => {
+  const l = lobby({ regra: regraDoEliteens });
+  const venda = vendaEliteens(l, FALSO_2, { tipo: 'PF' });
+  const payload = l.payloadDoEliteens(venda, PROTOCOLO_ELT, AGORA);
+  const valores = l.valoresDoEliteens(payload, 'produtos', 'eliteens');
+  const pre = l.preCadastroDoEliteens(venda, PROTOCOLO_ELT, AGORA);
+  assert.equal(payload.contratante.cnpj, null);
+  assert.equal(valores.cnpj, null);
+  assert.equal(pre.empresa, null);
+  assert.equal(l.cnpjDeTesteNaVenda(payload, valores, pre), null);
+
+  assert.deepEqual(await l.enviaVenda({ url: ELITEENS_WEBHOOK, payload, valores, geracao: l.sessaoLobby.geracao }), { received: true });
+  assert.equal(await l.enviaPreCadastroEliteens(pre, payload.comprovante, l.sessaoLobby.geracao, semEspera), 'enviado');
+  assert.equal(l.fetch.para(l.ELITEENS_PRE_CADASTRO_ROTA).length, 1);
 });

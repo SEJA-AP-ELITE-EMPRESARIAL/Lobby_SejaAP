@@ -591,8 +591,13 @@ test('o pré-cadastro vai ao backend só depois do sucesso da venda, sem segurar
   // A venda que o n8n bloqueou (`received: false`) não vira aluno no Eliteens.
   const bloqueio = finalizar.indexOf('const bloqueada = vendaBloqueadaNoN8n(enviada.resposta);');
   assert.ok(bloqueio > naoSaiu && bloqueio < preCadastro, 'confere o bloqueio antes de mandar');
-  assert.match(finalizar, /if \(!bloqueada\) \{\n\s+enviaPreCadastroEliteens\(/);
-  assert.match(finalizar, /eltPreCadastro: bloqueada \? 'bloqueada' : 'enviando',/);
+  // A venda com CNPJ de teste (TSK-1846) não saiu: o pré-cadastro também não
+  // sai, e vai para a tela de teste junto do payload.
+  const deTeste = finalizar.indexOf('const deTeste = enviada.resposta instanceof VendaDeTeste;');
+  assert.ok(deTeste > naoSaiu && deTeste < preCadastro, 'confere a venda de teste antes de mandar');
+  assert.match(finalizar, /if \(deTeste\) \{\n\s+enviada\.resposta\.outros\.push\(\{[^}]*destino: ELITEENS_PRE_CADASTRO_ROTA,\n\s+payload: \{ comprovante: null, pre_cadastro: preCadastro \},/);
+  assert.match(finalizar, /if \(!bloqueada && !deTeste\) \{\n\s+enviaPreCadastroEliteens\(/);
+  assert.match(finalizar, /eltPreCadastro: deTeste \? null : bloqueada \? 'bloqueada' : 'enviando',/);
   // Só uma chamada no index.html: a do Finalizar do Eliteens.
   assert.equal(html.match(/enviaPreCadastroEliteens\(/g).length, 2, 'a definição e a chamada no Finalizar');
   // A venda nunca é reenviada por causa dele: o catch do Finalizar é o de antes.
