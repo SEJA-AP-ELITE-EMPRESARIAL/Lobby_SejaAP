@@ -660,7 +660,11 @@ function enviadoPor(sessao) {
 // com 422 pelo `valores.cnpj`; com o
 // backend fora, o real sai sem comprovante, e o n8n o manda para conferência
 // (os falsos nem passam no `isCNPJ` sem a lista).
-async function enviaVenda({ url, payload, valores, tokenDeQuemAutoriza, geracao, aoPartir }) {
+//
+// `antesDoPost(payload)`, quando o fluxo o passa, roda depois do comprovante e
+// antes do POST ao webhook (o Eliteens reserva ali o link da ficha, TSK-1866,
+// e o põe no payload). Se ele lançar, a venda NÃO vai ao n8n.
+async function enviaVenda({ url, payload, valores, tokenDeQuemAutoriza, geracao, aoPartir, antesDoPost }) {
   await carregaCnpjsDeTeste();
   if (geracao !== sessaoLobby.geracao) throw new SessaoTrocada();
   const cnpjDeTeste = cnpjDeTesteNaVenda(payload, valores);
@@ -681,6 +685,10 @@ async function enviaVenda({ url, payload, valores, tokenDeQuemAutoriza, geracao,
   payload.comprovante = atestado.comprovante;
   payload.comprovante_valores = valores;
   payload.comprovante_erro = atestado.erro;
+  if (antesDoPost) {
+    await antesDoPost(payload);
+    if (geracao !== sessaoLobby.geracao) throw new SessaoTrocada();
+  }
   return postCadastro(url, payload, geracao, aoPartir);
 }
 
@@ -706,10 +714,71 @@ function criaEnviaEsta(atendimento, vendaNoAr) {
   };
 }
 
+// A reserva do link da ficha do participante (TSK-1866), ANTES do POST ao n8n
+// (o `antesDoPost` do `enviaVenda`): o Finalizar do Eliteens a pede ao backend
+// do Lobby com o comprovante desta venda (o que acabou de sair e vai ao n8n), e
+// recebe `{ficha_url, ficha_expira_em}`, que vão no `participante` do payload.
+// O mesmo protocolo, do mesmo atendimento (`eltAtendimento`), devolve sempre o
+// mesmo link: o Finalizar repetido (o n8n fora, a rede) não troca o link que
+// talvez já tenha ido. O navegador nunca fala com o Eliteens: o link é do
+// Eliteens, mas quem o monta é o backend.
+//
+// Sem a reserva, a venda NÃO vai ao n8n (o contrato sairia sem o link, e a
+// família sem a ficha): lança `FichaNaoReservada`, com o que fazer na frase
+// (`handled`). Sem comprovante (o Lobby fora na hora), também. O 401 derruba a
+// sessão (`apiFetch`), como no comprovante. O 409 é o número do contrato já ser
+// de outra venda: `outraVenda`, e o Finalizar troca o número. O link nunca vai
+// a mensagem de erro.
+const ELITEENS_FICHA_ROTA = '/api/venda/eliteens/ficha';
+const ELITEENS_FICHA_TEMPO_MAXIMO_MS = 15 * 1000;
+const MSG_FICHA_SEM_RESPOSTA = 'Não foi possível reservar o link da ficha do participante: o Lobby não respondeu. A venda não foi enviada: tente de novo.';
+const MSG_FICHA_NAO_ENVIADA = 'A venda não foi enviada';
+class FichaNaoReservada extends Error {
+  constructor(mensagem, outraVenda = false) {
+    super(mensagem);
+    this.handled = true;
+    this.outraVenda = outraVenda;
+  }
+}
+async function reservaFichaEliteens(protocolo, comprovante, atendimento) {
+  if (!comprovante) throw new FichaNaoReservada(MSG_FICHA_SEM_RESPOSTA);
+  const controle = typeof AbortController === 'function' ? new AbortController() : null;
+  const prazo = controle ? setTimeout(() => controle.abort(), ELITEENS_FICHA_TEMPO_MAXIMO_MS) : null;
+  let r;
+  let d = null;
+  try {
+    r = await apiFetch(ELITEENS_FICHA_ROTA, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ comprovante, numero_venda: protocolo, atendimento }),
+      cache: 'no-store',
+      ...(controle ? { signal: controle.signal } : {}),
+    });
+    // A leitura do corpo fica dentro do prazo, como no pré-cadastro.
+    d = await r.json().catch(() => null);
+  } catch (e) {
+    if (fimDeSessao(e)) throw e;
+    throw new FichaNaoReservada(MSG_FICHA_SEM_RESPOSTA);
+  } finally {
+    clearTimeout(prazo);
+  }
+  if (r.ok) {
+    const certo = d && d.protocolo === protocolo && typeof d.ficha_url === 'string' && /^https?:\/\/\S+$/.test(d.ficha_url)
+      && typeof d.ficha_expira_em === 'string' && d.ficha_expira_em;
+    if (!certo) throw new FichaNaoReservada(MSG_FICHA_SEM_RESPOSTA);
+    return { ficha_url: d.ficha_url, ficha_expira_em: d.ficha_expira_em };
+  }
+  const doServidor = d && typeof d.erro === 'string' && d.erro.trim() ? d.erro.trim() : '';
+  if (r.status === 409) throw new FichaNaoReservada(doServidor || 'Este número de contrato já é de outra venda.', true);
+  if (!doServidor) throw new FichaNaoReservada(MSG_FICHA_SEM_RESPOSTA);
+  throw new FichaNaoReservada(doServidor.includes(MSG_FICHA_NAO_ENVIADA) ? doServidor : `${doServidor} ${MSG_FICHA_NAO_ENVIADA}.`);
+}
+
 // O pré-cadastro do aluno no Eliteens (TSK-1850), DEPOIS do sucesso da venda no
 // n8n: o `preCadastroDoEliteens` e o comprovante da venda vão ao backend do
-// Lobby, que confere o comprovante (desta venda, do Eliteens, assinado por ele),
-// monta o corpo, GRAVA e o manda ao Eliteens. O navegador nunca fala com o
+// Lobby, que confere o comprovante (desta venda, do Eliteens, assinado por ele,
+// o mesmo da reserva do link da ficha), monta o corpo com o token da reserva,
+// confirma a reserva e o manda ao Eliteens. O navegador nunca fala com o
 // Eliteens, e a chave de lá nunca chega aqui. A venda já foi: nada daqui a
 // desfaz, trava ou manda de novo ao n8n.
 //
@@ -721,7 +790,8 @@ function criaEnviaEsta(atendimento, vendaNoAr) {
 //   reenvia sozinho, e a tela pede para avisar a coordenação;
 // - 'nao_gravado': o Lobby não gravou — sem comprovante (o backend fora na
 //   hora da venda), o Lobby sem responder, recusando (outra venda com o mesmo
-//   número), a sessão que caiu ou trocou. Aí ninguém reenvia, e a tela também
+//   número, a venda sem a reserva do link da ficha de uma aba de antes da
+//   TSK-1866), a sessão que caiu ou trocou. Aí ninguém reenvia, e a tela também
 //   pede para avisar a coordenação;
 // - 'venda_de_teste': o pré-cadastro leva um CNPJ de teste (TSK-1846, a empresa
 //   da PJ): nem sai daqui. O Finalizar nem chama esta função na venda de teste;
@@ -2227,8 +2297,22 @@ function codigoDaTurmaEliteens(data) {
 // endereço do contratante não está aqui: são os campos do Elite, do DH e do
 // Casais (cep, endereco, numero…), com a mesma busca do CEP; nem o CNPJ e a
 // razão social da empresa (`cnpj`, `razaoSocial`), pelo mesmo motivo.
+// O id do atendimento (TSK-1866): sorteado a cada venda nova (o estado em
+// branco do `restart`), o mesmo nos Finalizar repetidos. Vai na reserva do
+// link da ficha: o backend só devolve o mesmo link ao mesmo atendimento, e outra
+// venda que sorteie o mesmo número do contrato (até da mesma pessoa) recebe 409
+// em vez do link de outra família. Não é segredo: só separa os atendimentos.
+function idDoAtendimentoEliteens() {
+  const bytes = new Uint8Array(16);
+  const cripto = typeof globalThis !== 'undefined' ? globalThis.crypto : null;
+  if (cripto && typeof cripto.getRandomValues === 'function') cripto.getRandomValues(bytes);
+  else for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 function vendaEliteensEmBranco() {
   return {
+    eltAtendimento: idDoAtendimentoEliteens(),
     // Empresa ou pessoa física: abre na empresa, como o Casais. O e-mail e o
     // telefone do contratante valem para os dois tipos; nome, nacionalidade,
     // estado civil, profissão, RG e CPF, só para a pessoa física.
@@ -2238,12 +2322,10 @@ function vendaEliteensEmBranco() {
     eltTipoTrocado: false,
     eltNome: '', eltNacionalidade: ELITEENS_NACIONALIDADE_PADRAO, eltEstadoCivil: '', eltProfissao: '',
     eltRg: '', eltCpf: '', eltEmail: '', eltTelefone: '',
-    // O responsável pelo jovem, pedido só com a empresa contratando (TSK-1848).
-    eltRespNome: '', eltRespWhatsapp: '', eltRespEmail: '',
-    eltParNome: '', eltParNacionalidade: ELITEENS_NACIONALIDADE_PADRAO, eltParNascimento: '', eltParRg: '',
-    eltParCpf: '', eltParEmail: '', eltParTelefone: '',
-    eltParMesmoEndereco: true, eltParCep: '', eltParCepStatus: 'idle', eltParLogradouro: '', eltParNumero: '',
-    eltParComplemento: '', eltParBairro: '', eltParCidade: '', eltParUf: '',
+    // Do participante, só o nome (TSK-1866): o resto (nascimento, contato, o
+    // responsável) a família preenche na ficha do Eliteens, pelo link que vai ao
+    // contratante junto com o contrato.
+    eltParNome: '',
     eltInstagram: false,
     // O código da turma não está aqui: é o do mês da venda (`codigoDaTurmaEliteens`).
     // `eltTurmaNoResumo` é o que o Resumo mostrou ao abrir, como o número do
@@ -2268,15 +2350,6 @@ function isDataISO(iso) {
   const [a, m, d] = iso.split('-').map(Number);
   const dt = new Date(a, m - 1, d);
   return dt.getFullYear() === a && dt.getMonth() === m - 1 && dt.getDate() === d;
-}
-// Nascimento: uma data que existe, de 1900 em diante e não depois de hoje.
-const nascimentoValido = (iso, hoje = todayISO()) => isDataISO(iso) && iso >= '1900-01-01' && iso <= hoje;
-// Anos completos em `hoje` (para o Resumo mostrar a idade junto da data).
-function idadeEm(nascimentoISO, hoje = todayISO()) {
-  if (!isDataISO(nascimentoISO) || !isDataISO(hoje)) return NaN;
-  const [an, mn, dn] = nascimentoISO.split('-').map(Number);
-  const [ah, mh, dh] = hoje.split('-').map(Number);
-  return ah - an - (mh < mn || (mh === mn && dh < dn) ? 1 : 0);
 }
 
 // O total digitado, no centavo; NaN com o campo em branco.
@@ -2321,15 +2394,10 @@ function comPrimeiroVencimentoEliteens(d, iso) {
   };
 }
 
-// Os dois endereços na mesma forma: o do contratante (os campos de sempre) e o
-// do participante (os dele, quando não é o mesmo).
+// O endereço do contratante (os campos de sempre) na forma do payload.
 const enderecoDoContratanteEliteens = (d) => ({
   logradouro: d.endereco, numero: d.numero, complemento: d.complemento,
   bairro: d.bairro, cidade: d.cidade, uf: d.estado, cep: d.cep,
-});
-const enderecoDoParticipanteEliteens = (d) => ({
-  logradouro: d.eltParLogradouro, numero: d.eltParNumero, complemento: d.eltParComplemento,
-  bairro: d.eltParBairro, cidade: d.eltParCidade, uf: d.eltParUf, cep: d.eltParCep,
 });
 const enderecoParaPayloadEliteens = (e) => ({
   logradouro: (e.logradouro || '').trim(),
@@ -2375,10 +2443,19 @@ function comTipoPessoaEliteens(d, tipo) {
     .some((v) => String(v || '').trim());
   return { eltTipoPessoa: tipo, eltTipoTrocado: !!d.eltTipoTrocado || havia };
 }
+// Os tetos do pré-cadastro do Eliteens (o backend, `apps/eliteens/servicos.py`,
+// MAX_NOME e MAX_CONTRATANTE), contados como lá: os espaços juntados. Passar
+// daqui faria o backend recusar o pré-cadastro DEPOIS do n8n, com o contrato já
+// fora com o link da ficha (TSK-1866): a tela barra antes.
+const ELITEENS_MAX_NOME = 120;
+const ELITEENS_MAX_CONTRATANTE = 200;
+const textoNumaLinhaEliteens = (v) => String(v || '').split(/\s+/).filter(Boolean).join(' ');
 function faltasDoContratanteEliteens(d) {
   const faltas = [];
+  const longo = textoNumaLinhaEliteens(contratanteEPfEliteens(d) ? d.eltNome : d.razaoSocial).length > ELITEENS_MAX_CONTRATANTE;
   if (contratanteEPfEliteens(d)) {
     if ((d.eltNome || '').trim().length <= 3) faltas.push('o nome completo do contratante');
+    else if (longo) faltas.push(`o nome do contratante com até ${ELITEENS_MAX_CONTRATANTE} letras (abrevie)`);
     if (!(d.eltNacionalidade || '').trim()) faltas.push('a nacionalidade do contratante');
     if (!ESTADOS_CIVIS.includes(d.eltEstadoCivil)) faltas.push('o estado civil do contratante');
     if (!(d.eltProfissao || '').trim()) faltas.push('a profissão do contratante');
@@ -2393,40 +2470,22 @@ function faltasDoContratanteEliteens(d) {
     else if (d.cnpjStatus === 'loading') faltas.push('a consulta do CNPJ terminar');
     else if (d.cnpjStatus !== 'done' && d.cnpjStatus !== 'manual') faltas.push('a consulta do CNPJ (o "Validar CNPJ")');
     if ((d.razaoSocial || '').trim().length <= 2) faltas.push('a razão social do contratante');
+    else if (longo) faltas.push(`a razão social com até ${ELITEENS_MAX_CONTRATANTE} letras (abrevie)`);
     faltas.push(...faltasDoContatoEliteens({ email: d.eltEmail, telefone: d.eltTelefone }, 'do contratante'));
   }
   return faltas.concat(faltasDoEnderecoEliteens(enderecoDoContratanteEliteens(d), ''));
 }
-// O WhatsApp do responsável: um celular com DDD (11 dígitos, o DDD sem zero e o
-// 9 na frente do número).
+// Um celular com DDD (11 dígitos, o DDD sem zero e o 9 na frente do número): o
+// aviso do telefone do contratante pessoa física, que o Eliteens usa como o
+// WhatsApp do responsável.
 const isCelularEliteens = (v) => /^[1-9]{2}9\d{8}$/.test(onlyDigits(v));
-// O responsável pelo jovem, só com a empresa contratando: na pessoa física, ele
-// é o contratante.
-function faltasDoResponsavelEliteens(d) {
-  if (contratanteEPfEliteens(d)) return [];
+// Do participante, só o nome (TSK-1866): nascimento, contato, documentos e o
+// responsável a família preenche na ficha do Eliteens.
+function faltasDoParticipanteEliteens(d) {
   const faltas = [];
-  if ((d.eltRespNome || '').trim().length <= 3) faltas.push('o nome completo do responsável');
-  if (!isCelularEliteens(d.eltRespWhatsapp)) {
-    faltas.push(onlyDigits(d.eltRespWhatsapp) ? 'um WhatsApp válido do responsável (celular com DDD)' : 'o WhatsApp do responsável');
-  }
-  if (!isEmail(d.eltRespEmail)) faltas.push((d.eltRespEmail || '').trim() ? 'um e-mail válido do responsável' : 'o e-mail do responsável');
-  return faltas;
-}
-function faltasDoParticipanteEliteens(d, hoje = todayISO()) {
-  const faltas = [];
-  if ((d.eltParNome || '').trim().length <= 3) faltas.push('o nome completo do participante');
-  if (!(d.eltParNacionalidade || '').trim()) faltas.push('a nacionalidade do participante');
-  if (!d.eltParNascimento) faltas.push('a data de nascimento do participante');
-  else if (!nascimentoValido(d.eltParNascimento, hoje)) faltas.push('uma data de nascimento válida (não pode ser depois de hoje)');
-  faltas.push(...faltasDaPessoaEliteens({ cpf: d.eltParCpf, email: d.eltParEmail, telefone: d.eltParTelefone }, 'do participante'));
-  // Só a pessoa física contratante tem CPF: o CPF que ficou no campo de quando a
-  // venda era PF não conta.
-  if (contratanteEPfEliteens(d) && isCPF(d.eltParCpf) && onlyDigits(d.eltParCpf) === onlyDigits(d.eltCpf)) {
-    faltas.push('um CPF do participante diferente do CPF do contratante');
-  }
-  // Na ordem da tela: o responsável (na PJ) vem antes do endereço do jovem.
-  faltas.push(...faltasDoResponsavelEliteens(d));
-  if (!d.eltParMesmoEndereco) faltas.push(...faltasDoEnderecoEliteens(enderecoDoParticipanteEliteens(d), ' do participante'));
+  const nome = textoNumaLinhaEliteens(d.eltParNome);
+  if (nome.length <= 3) faltas.push('o nome completo do participante');
+  else if (nome.length > ELITEENS_MAX_NOME) faltas.push(`o nome do participante com até ${ELITEENS_MAX_NOME} letras (abrevie)`);
   return faltas;
 }
 // O código não falta nunca: é o do mês da venda.
@@ -2472,16 +2531,22 @@ function numeroDoContratoEliteens(atual, product, formaId, date = new Date()) {
 //
 // Desde a TSK-1848, o contratante pode ser empresa (`tipo_pessoa` "PJ"): o
 // `nome` é a razão social, o `cnpj` vai com os dígitos, e o que só a pessoa
-// física tem (CPF, RG, nacionalidade, estado civil, profissão) vai `null`. E o
-// `participante.responsavel` traz o responsável pelo jovem, que na pessoa física
-// é o próprio contratante (`null`). Origem e modalidade NÃO vão: são do
-// pré-cadastro do Eliteens (`preCadastroDoEliteens`).
+// física tem (CPF, RG, nacionalidade, estado civil, profissão) vai `null`.
+// Origem e modalidade NÃO vão: são do pré-cadastro do Eliteens
+// (`preCadastroDoEliteens`).
+//
+// Desde a TSK-1866, o `participante` é só o nome, o link da ficha e a
+// autorização de imagem: `{nome, ficha_url, ficha_expira_em,
+// autorizacao_instagram}`. O resto (nascimento, contato, documentos, o
+// responsável) a família preenche na ficha do Eliteens, pelo link que vai ao
+// contratante com o contrato. `ficha_url` e `ficha_expira_em` nascem `null`
+// aqui: o Finalizar os preenche com a reserva do backend
+// (`reservaFichaEliteens`), logo antes do POST ao n8n. A `autorizacao_instagram`
+// do topo continua, com o mesmo valor.
 function payloadDoEliteens(d, protocolo, data = new Date()) {
   const forma = formaEliteens(d.eltForma);
   const parcelas = parcelasDoEliteens(d);
   const total = valorTotalDoEliteens(d);
-  const mesmoEndereco = !!d.eltParMesmoEndereco;
-  const rgDoParticipante = (d.eltParRg || '').trim();
   const pf = contratanteEPfEliteens(d);
   return {
     id_venda: protocolo,
@@ -2502,19 +2567,9 @@ function payloadDoEliteens(d, protocolo, data = new Date()) {
     },
     participante: {
       nome: (d.eltParNome || '').trim(),
-      nacionalidade: (d.eltParNacionalidade || '').trim(),
-      data_nascimento: d.eltParNascimento || '',
-      rg: rgDoParticipante || null,
-      cpf: onlyDigits(d.eltParCpf),
-      email: (d.eltParEmail || '').trim(),
-      telefone: onlyDigits(d.eltParTelefone),
-      mesmo_endereco_contratante: mesmoEndereco,
-      endereco: mesmoEndereco ? null : enderecoParaPayloadEliteens(enderecoDoParticipanteEliteens(d)),
-      responsavel: pf ? null : {
-        nome: (d.eltRespNome || '').trim(),
-        telefone: onlyDigits(d.eltRespWhatsapp),
-        email: (d.eltRespEmail || '').trim(),
-      },
+      ficha_url: null,
+      ficha_expira_em: null,
+      autorizacao_instagram: !!d.eltInstagram,
     },
     turma: { codigo: codigoDaTurmaEliteens(data), data_inicio: d.eltTurmaInicio || '' },
     pagamento: {
@@ -2530,24 +2585,41 @@ function payloadDoEliteens(d, protocolo, data = new Date()) {
   };
 }
 
+// O endereço do contratante numa linha, para o Eliteens (TSK-1865): "Rua, 210 -
+// Apto 302 - Centro - Florianópolis/SC - 88010-400". O backend corta em 300.
+function enderecoEmLinhaEliteens(e) {
+  const texto = (v) => String(v || '').trim();
+  const cep = onlyDigits(e.cep);
+  return [
+    [texto(e.logradouro), texto(e.numero)].filter(Boolean).join(', '),
+    texto(e.complemento),
+    texto(e.bairro),
+    [texto(e.cidade), texto(e.uf).toUpperCase()].filter(Boolean).join('/'),
+    cep.length === 8 ? maskCEP(cep) : cep,
+  ].filter(Boolean).join(' - ');
+}
+
 // O pré-cadastro do aluno no Eliteens (TSK-1848). Desde a TSK-1850 vai, depois
 // da venda, ao backend do Lobby (`enviaPreCadastroEliteens`), que monta o corpo
-// do Eliteens e o manda (o navegador nunca fala com o Eliteens). O jovem (nome, nascimento e e-mail; sem CPF e sem endereço), o
-// responsável por ele (na pessoa física, o contratante; na empresa, o informado
-// na etapa Participante), a empresa (só na PJ), a origem, a modalidade, a data
-// de início e o código da turma, e o número da venda (o protocolo). WhatsApp e
-// CNPJ só com os dígitos; datas AAAA-MM-DD. `data` é o instante da venda, como
-// no `payloadDoEliteens`.
+// do Eliteens e o manda (o navegador nunca fala com o Eliteens). Desde a
+// TSK-1866 (o contrato da TSK-1865): do jovem, só o nome; o contratante (o tipo,
+// o nome ou a razão social, o endereço numa linha e, só na pessoa física, o
+// telefone e o e-mail, que o Eliteens só lê na PF); a empresa (só na PJ); a
+// origem, a modalidade, a data de início e o código da turma; e o número da
+// venda (o protocolo). O token da ficha NÃO vai daqui: o backend o tem desde a
+// reserva. Telefone e CNPJ só com os dígitos; datas AAAA-MM-DD. `data` é o
+// instante da venda, como no `payloadDoEliteens`.
 function preCadastroDoEliteens(d, protocolo, data = new Date()) {
   const pf = contratanteEPfEliteens(d);
   const texto = (v) => (v || '').trim();
   return {
     nome: texto(d.eltParNome),
-    nascimento: d.eltParNascimento || '',
-    email: texto(d.eltParEmail),
-    responsavel: pf
-      ? { nome: texto(d.eltNome), whatsapp: onlyDigits(d.eltTelefone), email: texto(d.eltEmail) }
-      : { nome: texto(d.eltRespNome), whatsapp: onlyDigits(d.eltRespWhatsapp), email: texto(d.eltRespEmail) },
+    contratante: {
+      tipo: pf ? 'PF' : 'PJ',
+      nome: texto(pf ? d.eltNome : d.razaoSocial),
+      endereco: enderecoEmLinhaEliteens(enderecoDoContratanteEliteens(d)),
+      ...(pf ? { telefone: onlyDigits(d.eltTelefone), email: texto(d.eltEmail) } : {}),
+    },
     empresa: pf ? null : { cnpj: onlyDigits(d.cnpj), nome: texto(d.razaoSocial) },
     origem: d.eltOrigem || '',
     modalidade: d.eltModalidade || '',
@@ -3943,17 +4015,16 @@ function App({ motivoAoAbrir }) {
   // ----- Campos -----
   const onField = (k, v) => {
     if (k === 'cnpj') v = maskCNPJ(v);
-    else if (k === 'repCpf' || k === 'apnCpf' || k === 'avalCpf' || k === 'casCpf' || k === 'eltCpf' || k === 'eltParCpf') v = maskCPF(v);
-    else if (k === 'repTelefone' || k === 'casTelefone' || k === 'eltTelefone' || k === 'eltParTelefone' || k === 'eltRespWhatsapp') v = maskPhone(v);
-    else if (k === 'cep' || k === 'eltParCep') v = maskCEP(v);
-    else if (k === 'estado' || k === 'eltParUf') v = maskUF(v);
+    else if (k === 'repCpf' || k === 'apnCpf' || k === 'avalCpf' || k === 'casCpf' || k === 'eltCpf') v = maskCPF(v);
+    else if (k === 'repTelefone' || k === 'casTelefone' || k === 'eltTelefone') v = maskPhone(v);
+    else if (k === 'cep') v = maskCEP(v);
+    else if (k === 'estado') v = maskUF(v);
     const extra = {};
     // Trocar o CNPJ desfaz a caixa do Elite marcada à mão (TSK-1640): voltar ao
     // de antes não a traz marcada de volta. E o aviso de valor mudado era do
     // CNPJ anterior.
     if (k === 'cnpj') { extra.cnpjStatus = 'idle'; extra.cnpjErr = ''; extra.casEliteAMao = ''; extra.casAviso = ''; }
     if (k === 'cep') extra.cepStatus = 'idle';
-    if (k === 'eltParCep') extra.eltParCepStatus = 'idle';
     patch({ [k]: v, ...extra });
   };
 
@@ -4043,29 +4114,6 @@ function App({ motivoAoAbrir }) {
     } catch (e) {
       if (fimDeSessao(e) || geracao !== sessaoLobby.geracao) return;
       patch((d) => (!aindaEle(d) ? {} : { cepStatus: 'error' }));
-    }
-  };
-  // O CEP do participante do Eliteens (TSK-1840), quando o endereço dele não é o
-  // do contratante: o mesmo webhook, nos campos dele. A resposta só entra se o
-  // CEP do campo ainda for o perguntado.
-  const validateCepParticipante = async () => {
-    const cep = s.eltParCep;
-    if (!isCEP(cep) || s.eltParCepStatus === 'loading') return;
-    const aindaEle = (d) => onlyDigits(d.eltParCep) === onlyDigits(cep);
-    patch({ eltParCepStatus: 'loading' });
-    const geracao = sessaoLobby.geracao;
-    try {
-      await confereSessao();
-      const r = await fetchCep(cep);
-      if (geracao !== sessaoLobby.geracao) return;
-      patch((d) => (!aindaEle(d) ? {} : {
-        eltParCepStatus: 'done', eltParLogradouro: r.logradouro || d.eltParLogradouro,
-        eltParComplemento: r.complemento || d.eltParComplemento, eltParBairro: r.bairro || d.eltParBairro,
-        eltParCidade: r.cidade || d.eltParCidade, eltParUf: r.estado || d.eltParUf, eltParCep: r.cep || d.eltParCep,
-      }));
-    } catch (e) {
-      if (fimDeSessao(e) || geracao !== sessaoLobby.geracao) return;
-      patch((d) => (!aindaEle(d) ? {} : { eltParCepStatus: 'error' }));
     }
   };
 
@@ -5074,9 +5122,17 @@ function App({ motivoAoAbrir }) {
    * comprovante, como no Casais. O número do contrato é o que o Resumo mostrou.
    * Com o ELITEENS_SEND_WEBHOOK_URL vazio, o "Finalizar" nem fica habilitado.
    *
+   * Entre o comprovante e o POST ao n8n, a reserva do link da ficha do
+   * participante (TSK-1866, `reservaFichaEliteens`): o link vai no
+   * `participante` do payload, e o n8n o põe no contrato. Sem a reserva, a
+   * venda NÃO vai ao n8n, e o Finalizar mostra o erro; o de novo usa o mesmo
+   * número (e o backend devolve o mesmo link). Se o número já for de outra
+   * venda (409), ele muda, como quando o dia vira.
+   *
    * Depois do sucesso, o pré-cadastro do aluno vai ao Eliteens pelo backend
-   * (TSK-1850), sem segurar a tela de sucesso: o resultado só acrescenta, ou
-   * não, uma linha discreta nela. Nada daqui volta à venda.
+   * (TSK-1850), que confirma a reserva, sem segurar a tela de sucesso: o
+   * resultado só acrescenta, ou não, uma linha discreta nela. Nada daqui volta
+   * à venda.
    */
   const finalizeEliteens = async () => {
     if (!eltContratanteValid || !eltParticipanteValid || !eltTurmaValid || !eltPagamentoValid
@@ -5108,7 +5164,13 @@ function App({ motivoAoAbrir }) {
       const valores = valoresDoEliteens(payload, cat ? cat.id : '', product ? product.id : '');
       // O pré-cadastro sai do mesmo estado e do mesmo instante do payload.
       const preCadastro = preCadastroDoEliteens(s, protocolo, agora);
-      const enviada = await enviaEsta({ url: ELITEENS_SEND_WEBHOOK_URL, payload, valores, geracao }, protocolo);
+      // O link da ficha, reservado com o comprovante que vai ao n8n.
+      const reservaAFicha = async (p) => {
+        const ficha = await reservaFichaEliteens(protocolo, p.comprovante, s.eltAtendimento);
+        p.participante.ficha_url = ficha.ficha_url;
+        p.participante.ficha_expira_em = ficha.ficha_expira_em;
+      };
+      const enviada = await enviaEsta({ url: ELITEENS_SEND_WEBHOOK_URL, payload, valores, geracao, antesDoPost: reservaAFicha }, protocolo);
       if (!enviada) return;
       const desta = atendimento.current;
       // A venda com CNPJ de teste (TSK-1846) não saiu, e o pré-cadastro do aluno
@@ -5147,6 +5209,16 @@ function App({ motivoAoAbrir }) {
         },
       });
     } catch (e) {
+      // O número do contrato já é de outra venda (a reserva respondeu 409):
+      // nada foi ao n8n, e o Finalizar de novo vai com um número novo.
+      if (e && e.outraVenda) {
+        const novo = buildProtocol(product, eltForma ? eltForma.protocolo : s.eltForma, new Date());
+        patch({
+          sendState: 'idle', eltProtocolo: novo,
+          eltAviso: `O número do contrato ${protocolo} já é de outra venda, e passou a ser ${novo}. Confira e finalize de novo.`,
+        });
+        return;
+      }
       patch({ sendState: 'error', sendErr: e && e.message ? e.message : 'Erro ao enviar. Tente novamente.', sendErrHandled: !!(e && e.handled) });
     }
   };
@@ -7284,7 +7356,7 @@ function App({ motivoAoAbrir }) {
     <>
       {cabecalhoEliteens('Dados do contratante', eltPf
         ? 'O responsável pelo jovem, contratando no CPF. O jovem que vai participar vem na próxima etapa.'
-        : 'A empresa que contrata: informe o CNPJ para trazer os dados da Receita. O jovem e o responsável por ele vêm na próxima etapa.', true)}
+        : 'A empresa que contrata: informe o CNPJ para trazer os dados da Receita. O jovem que vai participar vem na próxima etapa.', true)}
 
       <div className="card" style={{ marginBottom: 18 }}>
         <div className="sec-title" style={{ marginBottom: 12 }}>Identificação</div>
@@ -7371,14 +7443,11 @@ function App({ motivoAoAbrir }) {
     );
   };
 
-  // Etapa 3 — Participante: o jovem. O RG é opcional; o CPF não pode ser o do
-  // contratante pessoa física; o endereço é o do contratante, a não ser que a
-  // caixa seja desmarcada. Com a empresa contratando, o responsável pelo jovem
-  // (nome, WhatsApp e e-mail, TSK-1848). E a autorização de uso de imagem no
+  // Etapa 3 — Participante: só o nome completo do jovem (TSK-1866), com o aviso
+  // de que o resto a família preenche na ficha do Eliteens, pelo link que vai
+  // ao contratante com o contrato. E a autorização de uso de imagem no
   // Instagram (padrão: não).
   const renderEliteensParticipante = () => {
-    const mesmoCpf = eltPf && isCPF(s.eltParCpf) && onlyDigits(s.eltParCpf) === onlyDigits(s.eltCpf);
-    const idade = idadeEm(s.eltParNascimento);
     const caixa = (id, marcado, aoMarcar, texto, dados) => (
       <label htmlFor={id} {...dados} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '12px 14px', borderRadius: 10, cursor: 'pointer', background: marcado ? 'var(--primary-subtle)' : 'var(--surface-elevated)', border: '1.5px solid ' + (marcado ? 'rgba(199,164,68,.45)' : 'var(--border-light)') }}>
         <input id={id} type="checkbox" checked={marcado} onChange={(e) => aoMarcar(e.target.checked)} style={{ width: 18, height: 18, accentColor: '#C7A444', flexShrink: 0 }} />
@@ -7387,72 +7456,16 @@ function App({ motivoAoAbrir }) {
     );
     return (
       <>
-        {cabecalhoEliteens('Participante', eltPf
-          ? 'O jovem que vai participar do programa.'
-          : 'O jovem que vai participar do programa e o responsável por ele: com a empresa contratando, o Eliteens pede um responsável com WhatsApp e e-mail.')}
+        {cabecalhoEliteens('Participante', 'O jovem que vai participar do programa.')}
 
         <div className="card" style={{ marginBottom: 18 }}>
-          <div className="sec-title" style={{ marginBottom: 16 }}>Identificação</div>
-          <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 14 }}>
-            <Field id="elt-par-nome" label="Nome completo" required value={s.eltParNome} onChange={(v) => onField('eltParNome', v)} placeholder="Nome do participante" />
-            <Field id="elt-par-cpf" label="CPF" required value={s.eltParCpf} onChange={(v) => onField('eltParCpf', v)} mask={maskCPF} placeholder="000.000.000-00" inputMode="numeric" />
+          <div className="sec-title" style={{ marginBottom: 16 }}>Participante</div>
+          <Field id="elt-par-nome" label="Nome completo do participante" required value={s.eltParNome} onChange={(v) => onField('eltParNome', v)} placeholder="Nome do participante" />
+          <div style={{ font: '400 12px var(--font-secondary)', color: 'var(--text-muted)', marginTop: 6 }}>Como deve aparecer no contrato e no Eliteens.</div>
+          <div data-aviso-ficha style={{ display: 'flex', gap: 10, alignItems: 'flex-start', marginTop: 16, padding: '12px 14px', borderRadius: 12, background: 'rgba(199,164,68,.08)', border: '1px solid rgba(199,164,68,.45)', font: '400 13.5px/1.5 var(--font-secondary)', color: 'var(--text-secondary)' }}>
+            <span className="ms-icon" aria-hidden="true" style={{ fontSize: 18, color: 'var(--primary)', marginTop: 1, flexShrink: 0 }}>link</span>
+            <div><strong style={{ color: 'var(--text)' }}>O resto a família preenche.</strong> Os dados do participante (nascimento, contato) e do responsável chegam ao contratante num link junto com o contrato. O link vale 30 dias, e a coordenação do Eliteens confere tudo antes da matrícula.</div>
           </div>
-          {avisoCpfInvalido(s.eltParCpf)}
-          {mesmoCpf && avisoAmarelo('group_off', 'O CPF do participante é o mesmo do contratante: confira.', { 'data-mesmo-cpf': true })}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 14, marginTop: 14 }}>
-            <Field id="elt-par-nacionalidade" label="Nacionalidade" required value={s.eltParNacionalidade} onChange={(v) => onField('eltParNacionalidade', v)} placeholder="brasileira" />
-            <div>
-              <label className="lbl" htmlFor="elt-par-nascimento">Data de nascimento<span style={{ color: 'var(--primary)' }}> *</span></label>
-              <input id="elt-par-nascimento" className="inp" type="date" max={todayISO()} value={s.eltParNascimento} onChange={(e) => patch({ eltParNascimento: e.target.value })} />
-              {Number.isFinite(idade) && idade >= 0 && <div data-idade style={{ font: '400 11.5px var(--font-secondary)', color: 'var(--text-muted)', marginTop: 6 }}>{idade} {idade === 1 ? 'ano' : 'anos'}</div>}
-            </div>
-            <Field id="elt-par-rg" label="RG" optional value={s.eltParRg} onChange={(v) => onField('eltParRg', v)} placeholder="Se tiver" />
-          </div>
-        </div>
-
-        <div className="card" style={{ marginBottom: 18 }}>
-          <div className="sec-title" style={{ marginBottom: 16 }}>Contato</div>
-          <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 14 }}>
-            <Field id="elt-par-email" label="E-mail" required type="email" value={s.eltParEmail} onChange={(v) => onField('eltParEmail', v)} placeholder="email@exemplo.com.br" />
-            <Field id="elt-par-telefone" label="Telefone" required value={s.eltParTelefone} onChange={(v) => onField('eltParTelefone', v)} mask={maskPhone} placeholder="(00) 00000-0000" inputMode="tel" />
-          </div>
-        </div>
-
-        {!eltPf && (
-          <div className="card" data-responsavel style={{ marginBottom: 18 }}>
-            <div className="sec-title" style={{ marginBottom: 16 }}>Responsável pelo jovem</div>
-            <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 14 }}>
-              <Field id="elt-resp-nome" label="Nome completo" required value={s.eltRespNome} onChange={(v) => onField('eltRespNome', v)} placeholder="Nome do responsável legal" />
-              <Field id="elt-resp-whatsapp" label="WhatsApp" required value={s.eltRespWhatsapp} onChange={(v) => onField('eltRespWhatsapp', v)} mask={maskPhone} placeholder="(00) 90000-0000" inputMode="tel" />
-              <Field id="elt-resp-email" label="E-mail" required type="email" span={2} value={s.eltRespEmail} onChange={(v) => onField('eltRespEmail', v)} placeholder="email@exemplo.com.br" />
-            </div>
-            <div style={{ font: '400 12px var(--font-secondary)', color: 'var(--text-muted)', marginTop: 8 }}>O WhatsApp é um celular com DDD.</div>
-          </div>
-        )}
-
-        <div className="card" style={{ marginBottom: 18 }}>
-          <div className="sec-title" style={{ marginBottom: 16 }}>Endereço</div>
-          {caixa('elt-par-mesmo-endereco', !!s.eltParMesmoEndereco, (marcado) => patch({ eltParMesmoEndereco: marcado }), eltPf ? 'Mesmo endereço do contratante' : 'Mesmo endereço da empresa contratante')}
-          {s.eltParMesmoEndereco ? (
-            <div data-endereco-do-contratante style={{ font: '400 12.5px var(--font-secondary)', color: 'var(--text-muted)', marginTop: 10, overflowWrap: 'anywhere' }}>
-              {enderecoEmTexto(enderecoDoContratanteEliteens(s))}
-            </div>
-          ) : (
-            <>
-              <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 14, marginTop: 16 }}>
-                <Field id="elt-par-cep" label="CEP" required value={s.eltParCep} onChange={(v) => onField('eltParCep', v)} mask={maskCEP} placeholder="00000-000" inputMode="numeric"
-                  action={{ icon: 'search', label: 'Buscar endereço do participante pelo CEP', onClick: validateCepParticipante, loading: s.eltParCepStatus === 'loading', disabled: !isCEP(s.eltParCep) || s.eltParCepStatus === 'loading' }} />
-                <div />
-                <Field id="elt-par-logradouro" label="Endereço (logradouro)" required value={s.eltParLogradouro} onChange={(v) => onField('eltParLogradouro', v)} placeholder="Rua, avenida, etc." />
-                <Field id="elt-par-numero" label="Número" required value={s.eltParNumero} onChange={(v) => onField('eltParNumero', v)} placeholder="123" />
-                <Field id="elt-par-complemento" label="Complemento" optional value={s.eltParComplemento} onChange={(v) => onField('eltParComplemento', v)} placeholder="Apto, bloco…" />
-                <Field id="elt-par-bairro" label="Bairro" required value={s.eltParBairro} onChange={(v) => onField('eltParBairro', v)} placeholder="Bairro" />
-                <Field id="elt-par-cidade" label="Cidade" required value={s.eltParCidade} onChange={(v) => onField('eltParCidade', v)} placeholder="Cidade" />
-                <Field id="elt-par-uf" label="Estado (UF)" required value={s.eltParUf} onChange={(v) => onField('eltParUf', v)} mask={maskUF} placeholder="SP" />
-              </div>
-              {s.eltParCepStatus === 'error' && avisoAmarelo('error', 'Não foi possível consultar o CEP. Preencha o endereço manualmente.')}
-            </>
-          )}
         </div>
 
         <div className="card">
@@ -7599,7 +7612,6 @@ function App({ motivoAoAbrir }) {
 
   // Etapa 6 — Resumo do Eliteens, com o número do contrato.
   const renderEliteensResumo = () => {
-    const idade = idadeEm(s.eltParNascimento);
     const bloco = (titulo, etapa, linhas) => (
       <div className="card" style={{ padding: 20 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
@@ -7648,22 +7660,10 @@ function App({ motivoAoAbrir }) {
             ['Endereço', enderecoEmTexto(enderecoDoContratanteEliteens(s)), true],
           ])}
 
-          {!eltPf && bloco('Responsável pelo jovem', 2, [
-            ['Nome', (s.eltRespNome || '').trim() || '—', false, 'data-responsavel-nome-resumo'],
-            ['WhatsApp', s.eltRespWhatsapp || '—', false, 'data-responsavel-whatsapp-resumo'],
-            ['E-mail', (s.eltRespEmail || '').trim() || '—', true, 'data-responsavel-email-resumo'],
-          ])}
-
           {bloco('Participante', 2, [
-            ['Nome', (s.eltParNome || '').trim() || '—'],
-            ['CPF', s.eltParCpf || '—'],
-            ['Nacionalidade', (s.eltParNacionalidade || '').trim() || '—'],
-            ['Nascimento', s.eltParNascimento ? `${dmy(s.eltParNascimento)}${Number.isFinite(idade) && idade >= 0 ? ` (${idade} ${idade === 1 ? 'ano' : 'anos'})` : ''}` : '—', false, 'data-nascimento-resumo'],
-            ['RG', (s.eltParRg || '').trim() || 'Não informado', false, 'data-rg-resumo'],
-            ['E-mail', (s.eltParEmail || '').trim() || '—'],
-            ['Telefone', s.eltParTelefone || '—'],
-            ['Endereço', s.eltParMesmoEndereco ? (eltPf ? 'O mesmo do contratante' : 'O mesmo da empresa contratante') : enderecoEmTexto(enderecoDoParticipanteEliteens(s)), true, 'data-endereco-participante-resumo'],
-            ['Uso de imagem no Instagram', s.eltInstagram ? 'Sim' : 'Não', true, 'data-instagram-resumo'],
+            ['Nome', (s.eltParNome || '').trim() || '—', true, 'data-participante-resumo'],
+            ['Demais dados', 'Pela ficha do Eliteens: o link vai ao contratante com o contrato, e vale 30 dias.', true, 'data-ficha-resumo'],
+            ['Uso de imagem', s.eltInstagram ? 'Autorizado' : 'Não autorizado', true, 'data-instagram-resumo'],
           ])}
 
           {bloco('Turma', 3, [
@@ -8231,6 +8231,15 @@ function App({ motivoAoAbrir }) {
               <span style={{ font: '400 12px var(--font-primary)', letterSpacing: '.06em', textTransform: 'uppercase', color: 'var(--text-muted)' }}>{isCasais || isEliteens ? 'Número do contrato' : 'Protocolo'}</span>
               <span data-protocolo style={{ font: "700 15px 'Roboto'", color: 'var(--primary)', letterSpacing: '.04em' }}>{s.protocol}</span>
             </div>
+            {/* O link da ficha do participante (TSK-1866) foi no payload ao n8n,
+                que o põe no contrato. A venda que o n8n bloqueou fica para
+                conferência, e a reserva não vai ao Eliteens: sem a linha. */}
+            {isEliteens && s.eltPreCadastro !== 'bloqueada' && (
+              <p data-linha-ficha style={{ textAlign: 'center', font: '400 13px/1.5 var(--font-secondary)', color: 'var(--text-muted)', margin: '-16px auto 28px', maxWidth: 460 }}>
+                <span className="ms-icon" aria-hidden="true" style={{ fontSize: 16, verticalAlign: '-3px', marginRight: 6 }}>link</span>
+                O link da ficha do participante vai ao contratante junto com o contrato.
+              </p>
+            )}
             {/* O pré-cadastro do aluno no Eliteens (TSK-1850): só uma linha
                 discreta quando ele não chegou lá. A venda já foi. */}
             {isEliteens && ['pendente', 'recusado', 'nao_gravado', 'bloqueada'].includes(s.eltPreCadastro) && (

@@ -9,8 +9,9 @@ Reenvia ao Eliteens os pré-cadastros que ficaram pendentes (TSK-1850).
 Roda pelo cron do host (a linha está no RUNBOOK): uma passada, e sai. Tenta os
 `pendente_envio` abaixo do teto de tentativas (`--teto`, padrão
 `TETO_DE_TENTATIVAS`), do mais antigo ao mais novo; o que chega ao teto vira
-`erro`. A linha criada há menos de `ESPERA_DO_REENVIO` fica para a próxima: a
-rota pode estar tentando agora.
+`erro`. A linha criada há menos de `ESPERA_DO_REENVIO` (ou confirmada há menos
+disso, ainda sem tentativa: TSK-1866) fica para a próxima: a rota pode estar
+tentando agora.
 
 `--incluir-erros` é para DEPOIS de corrigir o que fez o Eliteens recusar (a
 chave trocada que deu 401, por exemplo): os `erro` de configuração ganham uma
@@ -23,8 +24,16 @@ POST, e a recusa conta como tentativa na saída.
 Sem `ELITEENS_URL` ou `ELITEENS_INTEGRACAO_CHAVE` no ambiente, não tenta nada,
 avisa e sai com 0: o pendente espera a configuração.
 
+A reserva do link da ficha (TSK-1866, `reservado`) nunca é reenviada, nem pelo
+`--protocolo`: sem a confirmação depois do n8n, não há venda a mandar. A que
+passou de 30 dias (`servicos.VIDA_DA_RESERVA`) sem ser confirmada (a venda
+bloqueada pelo n8n, a que não saiu) é APAGADA a cada passada (não no
+`--listar`), mesmo sem a integração configurada. O `--listar` marca a reserva
+com um comprovante (de qualquer tentativa) que o n8n VALIDOU: o contrato pode
+ter saído com o link, e a confirmação não chegou ao Lobby (o aluno vai à mão).
+
 A saída mostra o protocolo, a situação, as tentativas e o motivo — nunca o
-corpo (é dado de menor).
+corpo (é dado pessoal) nem o token da ficha.
 """
 import logging
 
@@ -34,10 +43,15 @@ from django.utils import timezone
 
 from apps.eliteens import cliente, servicos
 from apps.eliteens.models import PreCadastroEliteens
+from apps.vendas.models import ComprovanteVenda
 
 logger = logging.getLogger("apps.eliteens.reenvio")
 
 Situacao = PreCadastroEliteens.Situacao
+AVISO_DA_RESERVA_VALIDADA = (
+    "o n8n validou a venda: o contrato pode ter saído com o link, e o Eliteens não o conhece "
+    "(confira no n8n; o aluno vai à mão)"
+)
 
 
 class Command(BaseCommand):
@@ -65,7 +79,7 @@ class Command(BaseCommand):
         parser.add_argument(
             "--listar",
             action="store_true",
-            help="Só lista os pendentes de envio e os com erro, sem enviar nada.",
+            help="Só lista os pendentes de envio, os com erro e as reservas do link, sem enviar nem apagar nada.",
         )
 
     def handle(self, *args, incluir_erros=False, teto=servicos.TETO_DE_TENTATIVAS, listar=False, protocolos=None,
@@ -75,6 +89,12 @@ class Command(BaseCommand):
         if listar:
             self.listar()
             return
+
+        apagadas = servicos.apagar_reservas_vencidas()
+        if apagadas:
+            aviso = f"{apagadas} reserva(s) do link da ficha com mais de 30 dias, sem a venda confirmada, apagada(s)."
+            logger.info(aviso)
+            self.stdout.write(aviso)
 
         if cliente.configuracao() is None:
             pendentes = PreCadastroEliteens.objects.filter(situacao=Situacao.PENDENTE_ENVIO).count()
@@ -95,7 +115,7 @@ class Command(BaseCommand):
             contagem[pre.situacao] += 1
             self.stdout.write(f"{pre.protocolo}: {pre.situacao} ({pre.tentativas} tentativa(s)) {pre.ultimo_erro}".rstrip())
         for protocolo in sorted(set(protocolos or ()) - tentados):
-            self.stderr.write(f"{protocolo}: não tentado (não existe, já foi enviado, ou foi criado há menos de 2 min).")
+            self.stderr.write(f"{protocolo}: não tentado (não existe, já foi enviado, é só a reserva do link, ou foi criado ou confirmado há menos de 2 min).")
         resumo = (
             f"Reenvio do Eliteens: {contagem[Situacao.ENVIADO]} enviado(s), "
             f"{contagem[Situacao.PENDENTE_ENVIO]} ainda pendente(s), {contagem[Situacao.ERRO]} com erro."
@@ -104,12 +124,30 @@ class Command(BaseCommand):
         self.stdout.write(resumo)
 
     def listar(self):
-        linhas = (
+        linhas = list(
             PreCadastroEliteens.objects.exclude(situacao=Situacao.ENVIADO)
             .order_by("situacao", "criado_em")
-            .values_list("protocolo", "situacao", "tentativas", "criado_em", "ultimo_erro")
+            # Sem o corpo (dado pessoal) nem o token: a lista não precisa deles.
+            .only("pk", "protocolo", "situacao", "tentativas", "criado_em", "ultimo_erro", "comprovante", "comprovantes")
         )
-        for protocolo, situacao, tentativas, criado_em, ultimo_erro in linhas:
+        # A reserva com um comprovante que o n8n validou (TSK-1866, de qualquer
+        # tentativa): a venda passou pela validação, e o contrato pode ter saído
+        # com o link, mas a confirmação não chegou. Sem ela o Eliteens não
+        # conhece o token.
+        reservas = {
+            linha.pk: servicos.comprovantes_da_linha(linha) for linha in linhas if linha.situacao == Situacao.RESERVADO
+        }
+        validados = {
+            str(pk) for pk in ComprovanteVenda.objects.filter(
+                pk__in=[c for comprovantes in reservas.values() for c in comprovantes], consumido_em__isnull=False,
+            ).values_list("pk", flat=True)
+        }
+        for linha in linhas:
+            protocolo, situacao, tentativas, criado_em, ultimo_erro = (
+                linha.protocolo, linha.situacao, linha.tentativas, linha.criado_em, linha.ultimo_erro,
+            )
+            if reservas.get(linha.pk, set()) & validados:
+                ultimo_erro = AVISO_DA_RESERVA_VALIDADA
             self.stdout.write(
                 f"{protocolo}  {situacao}  {tentativas} tentativa(s)  criado em {timezone.localtime(criado_em):%d/%m/%Y %H:%M}  {ultimo_erro}".rstrip()
             )
@@ -118,5 +156,6 @@ class Command(BaseCommand):
         )
         self.stdout.write(
             f"{por_situacao.get(Situacao.PENDENTE_ENVIO, 0)} pendente(s) de envio, "
-            f"{por_situacao.get(Situacao.ERRO, 0)} com erro, {por_situacao.get(Situacao.ENVIADO, 0)} enviado(s)."
+            f"{por_situacao.get(Situacao.ERRO, 0)} com erro, {por_situacao.get(Situacao.ENVIADO, 0)} enviado(s), "
+            f"{por_situacao.get(Situacao.RESERVADO, 0)} reserva(s) do link sem a venda confirmada."
         )

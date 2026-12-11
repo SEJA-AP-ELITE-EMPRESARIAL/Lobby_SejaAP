@@ -497,17 +497,22 @@ Casais — Produto → Contratante → Participante → Turma → Pagamento → 
   - Trocar o tipo não apaga nada: o e-mail, o telefone e o endereço valem para
     os dois e ficam. Se já havia algum deles, a tela avisa para conferir se
     valem para o tipo novo.
-- **Participante:** o jovem — nome, nacionalidade (abre "brasileira"), data de
-  nascimento (a tela mostra a idade; não pode ser depois de hoje), RG
-  (opcional), CPF (na PF, não pode ser o do contratante), e-mail e telefone. A
-  caixa "Mesmo endereço do contratante" (na PJ, "Mesmo endereço da empresa
-  contratante") abre marcada; desmarcada, pede o endereço dele, com a mesma
-  busca do CEP. E a autorização de uso de imagem no
-  Instagram, que abre desmarcada ("não"). Com a **empresa** contratando, a etapa
-  pede também o **responsável pelo jovem** — nome, WhatsApp (celular com DDD:
-  11 dígitos, com o 9) e e-mail, obrigatórios —, porque o Eliteens exige um
-  responsável com WhatsApp e e-mail; na pessoa física, o responsável é o
-  contratante (TSK-1848).
+- **Participante** (desde a TSK-1866, 11/12/2026): **só o nome completo** do
+  jovem (obrigatório, "Como deve aparecer no contrato e no Eliteens."; até 120
+  letras, o teto do Eliteens, e o do contratante ou a razão social até 200: o
+  backend recusaria o pré-cadastro depois do n8n, com o link já no contrato), o aviso
+  "O resto a família preenche." e a autorização de uso de imagem no Instagram,
+  que abre desmarcada ("não"). Igual na PF e na PJ. O resto (nascimento,
+  contato, documentos, endereço e o **responsável pelo jovem**) a família
+  preenche na **ficha do participante**, no Eliteens, pelo link que vai ao
+  contratante junto com o contrato (abaixo); a coordenação do Eliteens confere
+  tudo antes da matrícula. Saíram da tela o CPF, o RG, a nacionalidade, a data de
+  nascimento, o e-mail, o telefone, o endereço e o "Mesmo endereço do
+  contratante" do jovem, e o responsável que a empresa contratando pedia (o da
+  TSK-1848). O Resumo mostra o nome, "Demais dados: Pela ficha do Eliteens…" e o
+  "Uso de imagem"; a tela de sucesso ganha a linha "O link da ficha do
+  participante vai ao contratante junto com o contrato." (menos na venda que o
+  n8n bloqueou).
 - **Turma** (TSK-1848): o **código é automático e travado**, `ELT-AAAA-MM`, com
   o ano e o mês da **data da venda** no fuso de Brasília (venda em 10/12/2026 →
   `ELT-2026-12`; `codigoDaTurmaEliteens`). A tela o mostra só para leitura; o
@@ -542,29 +547,46 @@ Casais — Produto → Contratante → Participante → Turma → Pagamento → 
 - **O webhook** é o `onboarding-cliente-eliteens` do n8n
   (`ELITEENS_SEND_WEBHOOK_URL`, ligado na TSK-1850, 10/12/2026; ver
   *Integrações*). A tela de sucesso diz **"Venda enviada!"**.
-- **O pré-cadastro do aluno no Eliteens** (TSK-1848, enviado desde a TSK-1850):
-  `preCadastroDoEliteens(d, protocolo)` no `index.html` devolve `{nome,
-  nascimento, email}` do jovem (sem CPF e sem endereço), `responsavel: {nome,
-  whatsapp, email}` (na PF, o contratante; na PJ, o informado na etapa
-  Participante), `empresa: {cnpj, nome}` (na PJ; `null` na PF), `origem` (`pro`
-  ou `externo`), `modalidade` (`completa`, `online` ou `presencial`), `inicio`
-  (a data de início), `turma` (o código) e `numero_venda` (o protocolo).
-  WhatsApp e CNPJ só com dígitos. **Depois do sucesso da venda no n8n**, a tela
-  o manda ao backend do Lobby com o comprovante da venda, e o backend o manda
-  ao Eliteens — o navegador nunca fala com o Eliteens. Falha aqui nunca desfaz,
-  trava nem reenvia a venda: a tela de sucesso só ganha uma linha discreta. Ver
+- **O link da ficha do participante** (TSK-1866): no *Finalizar*, depois do
+  comprovante e **antes** do POST ao n8n, a tela pede ao backend do Lobby a
+  reserva do link (`POST /api/venda/eliteens/ficha`, `reservaFichaEliteens`, o
+  `antesDoPost` do `enviaVenda`). O backend devolve o `ficha_url`
+  (`{ELITEENS_URL}/ficha/<token>`) e a `ficha_expira_em` (30 dias da venda), que
+  vão no `participante` do JSON do n8n: o contrato leva o link à família. O
+  mesmo número de contrato devolve sempre o mesmo link (o *Finalizar* repetido
+  depois de o n8n falhar não troca o link). **Sem o link, a venda não vai ao
+  n8n**: a tela mostra o erro ("… A venda não foi enviada …") e o *Finalizar*
+  pode ser repetido. O link é do Eliteens, mas o navegador nunca fala com ele.
+  Ver *Integrações*, "Pré-cadastro no Eliteens".
+- **O pré-cadastro do aluno no Eliteens** (TSK-1848, enviado desde a TSK-1850,
+  no contrato da TSK-1865 desde a TSK-1866): `preCadastroDoEliteens(d,
+  protocolo)` no `index.html` devolve o `nome` do jovem (só ele),
+  `contratante: {tipo, nome, endereco}` (o endereço numa linha,
+  `enderecoEmLinhaEliteens`; na PF, também `telefone` e `email`), `empresa:
+  {cnpj, nome}` (na PJ; `null` na PF), `origem` (`pro` ou `externo`),
+  `modalidade` (`completa`, `online` ou `presencial`), `inicio` (a data de
+  início), `turma` (o código) e `numero_venda` (o protocolo). Telefone e CNPJ só
+  com dígitos. O token da ficha **não** vai daqui: o backend o tem desde a
+  reserva. **Depois do sucesso da venda no n8n**, a tela o manda ao backend do
+  Lobby com o comprovante da venda, e o backend o manda ao Eliteens — o
+  navegador nunca fala com o Eliteens. Falha aqui nunca desfaz, trava nem
+  reenvia a venda: a tela de sucesso só ganha uma linha discreta. Ver
   *Integrações*, "Pré-cadastro no Eliteens".
 - **Testes:** `tests/front/eliteens.test.mjs` (o payload chave a chave, PF e PJ,
   o código da turma, o pré-cadastro e o webhook ligado; roda no CI),
-  `tests/front/sessao.test.mjs` (o envio do pré-cadastro ao backend),
+  `tests/front/sessao.test.mjs` (a reserva do link antes do n8n e o envio do
+  pré-cadastro ao backend),
   `backend/apps/vendas/tests_comprovante_eliteens.py`,
-  `backend/apps/eliteens/tests_pre_cadastro.py` (a rota, o envio ao Eliteens e
-  o reenvio, contra um Eliteens falso no loopback),
+  `backend/apps/eliteens/tests_pre_cadastro.py` (a reserva, a rota, o envio ao
+  Eliteens, o reenvio e a limpeza das reservas, contra um Eliteens falso no
+  loopback),
   `backend/apps/catalogo/tests_eliteens.py` e o e2e
   `tests/e2e/rodar-e2e.sh eliteens.spec.mjs` (o relógio do navegador parado em
   10/12/2026; o n8n respondido pelo teste e um Eliteens falso,
-  `tests/e2e/apoio/eliteens_falso.py`; prints 31 a 53 em `tests/e2e/prints/`,
-  PF e PJ, computador e celular).
+  `tests/e2e/apoio/eliteens_falso.py`, que confere o contrato da TSK-1865;
+  prints 31 a 53 e 64 a 68 em `tests/e2e/prints/`, PF e PJ, computador e
+  celular; os 33 e 43, do CPF repetido e do responsável na PJ, saíram com as
+  telas na TSK-1866).
 
 ### Participante de evento no passo Empresa: o QR do crachá ou o código (TSK-1763)
 
@@ -664,7 +686,7 @@ dono do sistema. Mora num lugar só, `backend/apps/vendas/cnpjs_de_teste.py`
 | Consulta do CNPJ (`fetchCnpj`) | O falso **não chama** o webhook `brasilapi-cnpj`: a razão social vem "Empresa Teste N", e o endereço fica vazio, para digitar. O real segue a consulta normal. |
 | Durante a venda | Um aviso amarelo, "Venda de TESTE", no alto de todos os passos, enquanto o CNPJ digitado for da lista (na PJ; na PF, que não manda o CNPJ, não aparece). |
 | Finalizar (`enviaVenda`, o fim comum dos seis envios) | **Nada sai**: nem o POST ao webhook, nem o pedido do comprovante (nada é gravado, e as métricas, que contam os comprovantes, não veem a venda). A tela mostra **"Venda de TESTE: nada foi enviado"** e o payload que teria saído, com o `comprovante: null` e o `comprovante_erro: "venda_de_teste"`. Vale para Elite, APN, DH, DH - Avaliação, Casais e Eliteens. |
-| Pré-cadastro do Eliteens (TSK-1850), que o **servidor** manda ao Eliteens depois da venda | **Nada sai, nada é gravado.** O *Finalizar* do Eliteens nem chama a rota na venda de teste, e a tela de teste mostra o pré-cadastro que teria ido (`{comprovante: null, pre_cadastro}`). Se chegar mesmo assim (uma aba antiga, um POST à mão), a rota `POST /api/venda/eliteens/pre-cadastro` responde **422** antes de olhar o comprovante, sem gravar e sem POST ao Eliteens. E o envio (`apps/eliteens/cliente.enviar`, por onde passam a rota e o reenvio do cron) não manda corpo com CNPJ de teste: a linha gravada antes desta regra vira `erro`, com o motivo "CNPJ de teste: …", e nem o `--incluir-erros` nem o `--protocolo` a mandam. Na PF do Eliteens (vendida por CPF) não há CNPJ: o pré-cadastro sai como sempre. |
+| Pré-cadastro do Eliteens (TSK-1850), que o **servidor** manda ao Eliteens depois da venda | **Nada sai, nada é gravado.** O *Finalizar* do Eliteens nem chama a rota na venda de teste, e a tela de teste mostra o pré-cadastro que teria ido (`{comprovante: null, pre_cadastro}`). Se chegar mesmo assim (uma aba antiga, um POST à mão), a rota `POST /api/venda/eliteens/pre-cadastro` responde **422** antes de olhar o comprovante, sem gravar e sem POST ao Eliteens. E o envio (`apps/eliteens/cliente.enviar`, por onde passam a rota e o reenvio do cron) não manda corpo com CNPJ de teste: a linha gravada antes desta regra vira `erro`, com o motivo "CNPJ de teste: …", e nem o `--incluir-erros` nem o `--protocolo` a mandam. Na PF do Eliteens (vendida por CPF) não há CNPJ: o pré-cadastro sai como sempre. A **reserva do link da ficha** (TSK-1866) também não é pedida na venda de teste: o payload que a tela mostra leva `participante.ficha_url` e `ficha_expira_em` `null`, e nada é reservado. |
 | Pix da entrada (desligado hoje) | Não é gerado. |
 | Comprovante (`POST /api/venda/comprovante`) | **422**, sem gravar nada e sem perguntar ao Conecta, quando o CNPJ vem no corpo (a tela de hoje nem pede; de uma aba com a tela de antes, só o Casais o traz, no `documento`). |
 | Validação do n8n (`/api/venda/validar`) | Quando o CNPJ vem no `comprovante_valores` (o único bloco que o n8n repassa): `{"valido": false, "motivo": "valores_invalidos", "detalhe": "CNPJ de teste: …"}`, antes de olhar o comprovante (sem ele, seria o `comprovante_ausente`, que o n8n manda conferir e deixa passar). O n8n já bloqueia esse motivo: nada muda lá. |
@@ -891,15 +913,9 @@ pré-contrato (constantes no topo do `<script>` em `index.html`):
     },
     "participante": {
       "nome": "Caio Fagundes Albuquerque",
-      "nacionalidade": "brasileira",
-      "data_nascimento": "2011-03-15",
-      "rg": null,
-      "cpf": "83650790890",
-      "email": "caio.albuquerque@exemplo.invalid",
-      "telefone": "48991234567",
-      "mesmo_endereco_contratante": true,
-      "endereco": null,
-      "responsavel": null
+      "ficha_url": "https://eliteens.exemplo.invalid/ficha/<token>",
+      "ficha_expira_em": "2027-01-09T09:00:12-03:00",
+      "autorizacao_instagram": false
     },
     "turma": { "codigo": "ELT-2026-12", "data_inicio": "2027-02-01" },
     "pagamento": {
@@ -924,8 +940,9 @@ pré-contrato (constantes no topo do `<script>` em `index.html`):
   }
   ```
 
-  Com a **empresa** contratando (TSK-1848), mudam só o `contratante` e o
-  `participante.responsavel`; o resto é igual:
+  Com a **empresa** contratando (TSK-1848), muda só o `contratante`; o
+  `participante` é o mesmo da PF (desde a TSK-1866, a PJ não pede mais o
+  responsável pelo jovem: ele vem pela ficha). O resto é igual:
 
   ```json
   {
@@ -943,63 +960,86 @@ pré-contrato (constantes no topo do `<script>` em `index.html`):
       "endereco": { "logradouro": "Rua Felipe Schmidt", "numero": "515", "complemento": "Sala 702",
                     "bairro": "Centro", "cidade": "Florianópolis", "uf": "SC", "cep": "88010001" }
     },
-    "participante": {
-      "…": "os mesmos campos do jovem, como na PF",
-      "responsavel": { "nome": "Marcos Fagundes Albuquerque", "telefone": "48991237654",
-                       "email": "marcos.albuquerque@exemplo.invalid" }
-    }
+    "participante": { "…": "o mesmo da PF: nome, ficha_url, ficha_expira_em e autorizacao_instagram" }
   }
   ```
 
   - `id_venda` e `numero_contrato`: o mesmo valor, o protocolo `ELT-AAMMDDPRRRRR` (o dígito `P` é a forma: Pix 0, cartão 1, boleto 3). É o número do contrato que a tela mostra no Resumo e no sucesso. O `numero_contrato` é a única chave a mais do JSON combinado, como no Casais.
   - `produto`: sempre `"ELITEENS"` (código fixo; o nome do catálogo pode ser reescrito pela diretoria).
   - `contratante` (desde a TSK-1848, pessoa física ou empresa): `tipo_pessoa` é `"PF"` ou `"PJ"`. Na **PF**, tudo como antes — `estado_civil` é um de `solteiro(a)`, `casado(a)`, `união estável`, `divorciado(a)`, `separado(a)` e `viúvo(a)`; o `rg` vai como digitado — e `cnpj: null`. Na **PJ**, `nome` é a razão social, `cnpj` vai só com os 14 dígitos, e `cpf`, `rg`, `nacionalidade`, `estado_civil` e `profissao` vão `null`; `email`, `telefone` e `endereco` são os da empresa. O endereço tem a forma do Casais nos dois. Nenhuma chave saiu nem mudou de nome: as duas novas são `tipo_pessoa` e `cnpj`.
-  - `participante`: `data_nascimento` em `AAAA-MM-DD`; `rg` é `null` quando não foi informado; na PF, o `cpf` nunca é o do contratante. Com `mesmo_endereco_contratante: true`, `endereco` é `null` (o endereço é o do contratante — na PJ, o da empresa); com `false`, o endereço completo dele, na mesma forma. `responsavel` (TSK-1848) é o responsável pelo jovem: `{nome, telefone, email}` na PJ (o `telefone` é o WhatsApp, um celular, só com dígitos), `null` na PF (o responsável é o contratante).
+  - `participante` (desde a TSK-1866, 11/12/2026): **só quatro chaves**, `{nome, ficha_url, ficha_expira_em, autorizacao_instagram}`, na PF e na PJ.
+    - `nome`: o nome completo do jovem, o único dado dele que a tela pede.
+    - `ficha_url`: o link da ficha do participante no Eliteens, `{ELITEENS_URL}/ficha/<token>` (o token tem 43 letras de `[A-Za-z0-9_-]`). **Vai ao contratante junto com o contrato**: é por ele que a família preenche o resto (nascimento, contato, documentos, endereço e o responsável pelo jovem). O backend do Lobby o reserva no *Finalizar*, antes deste POST (*Pré-cadastro no Eliteens*, abaixo); o mesmo número de contrato tem sempre o mesmo link. Nunca é `null` numa venda que chega ao n8n (sem o link, a tela não manda a venda); `null` só no payload que a tela de **venda de teste** mostra.
+    - `ficha_expira_em`: até quando o link vale, 30 dias da venda (a emissão do comprovante), em Brasília e com o fuso (`2027-01-09T09:00:12-03:00`).
+    - `autorizacao_instagram`: o mesmo valor do `autorizacao_instagram` do topo (que continua, para o que o n8n já lê).
+    - **Saíram** (a ficha os pede à família): `nacionalidade`, `data_nascimento`, `rg`, `cpf`, `email`, `telefone`, `mesmo_endereco_contratante`, `endereco` e `responsavel`. **O fluxo do n8n tem de ser ajustado** para o contrato usar o `nome` e o `ficha_url` (e não ler mais as chaves que saíram); o Lobby não mexe no n8n.
   - `turma`: `codigo` é automático, `ELT-AAAA-MM`, com o ano e o mês da data da venda no fuso de Brasília (TSK-1848; antes era digitado), e `data_inicio` (`AAAA-MM-DD`). A origem e a modalidade do aluno, escolhidas na mesma etapa, **não vão ao n8n**: são do pré-cadastro do Eliteens.
   - `pagamento`: `modalidade` `a_vista` ou `parcelada`; `forma` `pix`, `boleto` ou `cartao` (o Pix é só à vista; o boleto, à vista ou de 2 a 12; o cartão, de 1 a 12, e o 1× é `a_vista`). `qtd_parcelas` é 1 à vista, e aí `valor_parcela` é o próprio `valor_total`. Parcelado, `valor_parcela` é o total ÷ parcelas no centavo: quando a divisão não é exata, `valor_parcela × qtd_parcelas` difere do total em centavos (R$ 1.000,00 em 3× = 3 de R$ 333,33) — o JSON combinado não tem onde pôr a diferença, e quem fatura decide em qual parcela ela fica. `dia_vencimento` é o dia escolhido (1 a 28) no parcelado e o dia do `primeiro_vencimento` à vista. Valores em número (reais, com centavos), datas em `AAAA-MM-DD`.
-  - `autorizacao_instagram`: `true` só com a caixa marcada (abre desmarcada).
-  - **CPF, CNPJ, telefone e CEP vão só com os dígitos** (o JSON combinado pede assim; no Casais e no DH - Avaliação eles vão mascarados). A mais, as três chaves do comprovante e o `enviado_por`. O `comprovante_valores` é o mesmo na PF e na PJ (o contratante não é assinado), salvo o `cnpj` (TSK-1846, não assinado): `null` na PF, os dígitos do CNPJ na PJ.
+  - `autorizacao_instagram`: `true` só com a caixa marcada (abre desmarcada). Vai no topo e, desde a TSK-1866, também dentro do `participante`, com o mesmo valor.
+  - **CPF, CNPJ, telefone e CEP (do contratante) vão só com os dígitos** (o JSON combinado pede assim; no Casais e no DH - Avaliação eles vão mascarados). A mais, as três chaves do comprovante e o `enviado_por`. O `comprovante_valores` é o mesmo na PF e na PJ (o contratante não é assinado), salvo o `cnpj` (TSK-1846, não assinado): `null` na PF, os dígitos do CNPJ na PJ.
   - **Quem construir o fluxo no n8n:** valide pelo `/api/venda/validar`. No Eliteens o `valido: true` devolve o que foi assinado — `valor_total` (texto, `"6564.00"`) e o bloco `eliteens` (`modalidade`, `forma`, `qtd_parcelas`, `valor_parcela` em texto) —, e o `pagamento` do topo **tem de** bater com ele, senão **bloqueie**: o topo é montado no navegador. Ver [`deploy/N8N-VALIDACAO.md`](deploy/N8N-VALIDACAO.md).
-  - O pré-cadastro do aluno no Eliteens **não** passa pelo n8n: é o backend do Lobby que o manda, depois (abaixo).
-- **Pré-cadastro no Eliteens** (TSK-1850, decisão do dono de 10/12/2026) — o participante da venda entra no Eliteens como pré-cadastro **pendente**, e a coordenação o aprova lá. Vai **pelo servidor**, por dois motivos: a chave entre os apps não pode ir ao navegador, e o Eliteens guarda dado de menor.
+  - O pré-cadastro do aluno no Eliteens **não** passa pelo n8n: é o backend do Lobby que o manda, depois (abaixo). O que passa pelo n8n é só o **link** da ficha, no `participante`.
+- **Pré-cadastro no Eliteens** (TSK-1850, decisão do dono de 10/12/2026; com o link da ficha desde a TSK-1866) — o participante da venda entra no Eliteens como pré-cadastro **pendente**, e a coordenação o aprova lá; os dados dele a família preenche na ficha, pelo link que foi com o contrato. Vai **pelo servidor**, por dois motivos: a chave entre os apps não pode ir ao navegador, e o Eliteens guarda dado de menor.
 
   ```text
-  navegador ──POST webhook do n8n──► n8n                 (a venda, com o comprovante)
-     │ sucesso
+  navegador ──POST /api/venda/comprovante──► Lobby       (o comprovante da venda, como em todo fluxo)
+     │
+     ├──POST /api/venda/eliteens/ficha──► Lobby          (sessão + comprovante + numero_venda)   TSK-1866
+     │      │ confere o comprovante, GRAVA a reserva (`reservado`, o token, a validade)
+     │      └─► {ficha_url, ficha_expira_em}              sem o link, PARA AQUI: nada vai ao n8n
+     │
+     ├──POST webhook do n8n──► n8n                        (a venda, com o comprovante e o participante.ficha_url)
+     │ sucesso (e não bloqueada)
      └──POST /api/venda/eliteens/pre-cadastro──► Lobby   (sessão + comprovante + preCadastroDoEliteens)
-                                                   │ confere o comprovante, monta o corpo, GRAVA
+                                                   │ confere o comprovante e a reserva, monta o corpo, CONFIRMA
                                                    └──POST {ELITEENS_URL}/api/integracoes/lobby/pre-cadastros/──► Eliteens
                                                         Authorization: Chave <ELITEENS_INTEGRACAO_CHAVE>
                                                         User-Agent: Lobby/1.0
   ```
 
-  - **A rota do Lobby** (`backend/apps/eliteens/`) pede a sessão e o comprovante **desta venda**: assinado por este backend, do fluxo `eliteens` e com o mesmo protocolo do `numero_venda` (o comprovante já consumido pelo n8n vale). Sem isso, 403 e nada é gravado — sem essa trava, qualquer sessão criaria aluno pendente com o número de qualquer venda. A trava não prova que o n8n **aceitou** a venda (quem tem sessão pode emitir um comprovante e chamar a rota direto): o comprovante que o n8n não validou passa, como o contrato pede, com um WARNING `não passou pela validação do n8n` no log, com o protocolo e a sessão; e a coordenação ainda aprova cada pendente no Eliteens. O corpo fora da forma (tipos, datas, origem, modalidade, `ELT-AAAA-MM`) é 400, também sem gravar. Responde `{protocolo, situacao}`: 201 na primeira vez, 200 no mesmo protocolo de novo com o mesmo comprovante (a tela repetindo: sem gravar outra linha nem fazer outro POST ao Eliteens). O mesmo protocolo com **outro** comprovante é outra venda que sorteou os mesmos cinco dígitos: 409, nada gravado e um ERROR no log, para não calar o segundo aluno.
-  - **O corpo** é montado no servidor, campo a campo, no contrato do Eliteens (TSK-1849, no ar). O que a tela manda a mais (um `cpf`, um `endereco`, um `pagamento`) fica para trás: **CPF e endereço do jovem nunca vão**. O `pagamento` sai do que o comprovante **assinou**; o `consultor`, da sessão (nome e e-mail); o `vendido_em`, da emissão do comprovante, em Brasília:
+  - **A reserva do link** (`POST /api/venda/eliteens/ficha`, TSK-1866) pede a sessão e o comprovante **desta venda**: assinado por este backend, do fluxo `eliteens`, com o mesmo protocolo do `numero_venda` do corpo e **ainda na validade** (é o do *Finalizar* de agora). Corpo `{"comprovante": "<uuid>.<hmac>", "numero_venda": "ELT-…", "atendimento": "<id>"}` — o `atendimento` é um id que a tela sorteia a cada venda nova (`idDoAtendimentoEliteens`, 32 letras hexadecimais; o backend aceita `[A-Za-z0-9_-]{16,64}`, e sem ele é 400) e repete nos *Finalizar* da mesma venda. Cria a linha `PreCadastroEliteens` na situação **`reservado`**, com o token (`secrets.token_urlsafe(32)`: 43 letras de `[A-Za-z0-9_-]`), a validade (`ficha_expira_em`: 30 dias da emissão do comprovante), quem reservou (a sessão), o atendimento e a lista dos comprovantes das tentativas. Responde `{protocolo, ficha_url, ficha_expira_em}`, com `ficha_url = {ELITEENS_URL}/ficha/<token>`: 201 na primeira vez; 200 no mesmo protocolo de novo, **da mesma pessoa e do mesmo atendimento** e ainda `reservado` — o *Finalizar* repetido (o n8n fora, a rede) devolve o **mesmo** link e a mesma validade, e a linha passa a guardar o comprovante novo (é ele que vai ao n8n), sem esquecer os de antes (um *Finalizar* que a tela deu por perdido pode ter chegado ao n8n). Os erros, todos sem gravar nem mudar nada:
+
+    | Resposta | Quando | A tela |
+    |---|---|---|
+    | 403 `O comprovante não é desta venda.` | o comprovante é de outro protocolo, de outro fluxo, adulterado, de outro servidor, vencido | mostra o erro, com "A venda não foi enviada." |
+    | 409 `{"motivo": "numero_de_outra_venda"}` | o número já está reservado por **outra pessoa** ou por **outro atendimento** (outra venda da mesma pessoa), ou já foi confirmado (os cinco dígitos sorteados coincidiram): nunca o link de outra família, e um ERROR no log | troca o número do contrato e pede para conferir e finalizar de novo |
+    | 422 `… passou do limite de tentativas de envio. A venda não foi enviada: avise a equipe técnica.` | o mesmo número passou de 50 *Finalizar* (a lista de comprovantes da reserva não descarta nenhum: qualquer um pode ter chegado ao n8n), e um ERROR no log | mostra o erro |
+    | 503 `… (ELITEENS_URL). A venda não foi enviada: avise a equipe técnica.` | sem `ELITEENS_URL` neste servidor, fora de https, ou com `?`, `#` ou usuário e senha (que iriam no link à família) — a chave **não** é preciso para o link | mostra o erro |
+    | 400 | o corpo fora da forma | mostra o erro |
+    | 429 | o teto por pessoa, `LOBBY_RATE_ELITEENS_FICHA` (padrão `60/hour`) | mostra o erro |
+
+    O backend sem responder (15 s), a resposta sem um `ficha_url` http(s) ou de outro protocolo, e a venda sem comprovante (o Lobby fora na hora): "Não foi possível reservar o link da ficha do participante: o Lobby não respondeu. A venda não foi enviada: tente de novo." Em **todos** esses casos, nada vai ao n8n, e o *Finalizar* pode ser repetido. O 401 derruba a sessão, como no comprovante.
+  - **A rota do pré-cadastro** (`POST /api/venda/eliteens/pre-cadastro`, `backend/apps/eliteens/`) pede a sessão e o comprovante **desta venda**: assinado por este backend, do fluxo `eliteens` e com o mesmo protocolo do `numero_venda` (o comprovante já consumido pelo n8n vale). Sem isso, 403 e nada é gravado — sem essa trava, qualquer sessão criaria aluno pendente com o número de qualquer venda. Desde a TSK-1866, a venda **tem de ter a reserva** do link: sem ela (uma aba aberta antes da TSK-1866, que mandou a venda ao n8n sem o link), 409 `Esta venda não tem o link da ficha reservado: o cadastro no Eliteens é feito à mão.`, nada gravado e um ERROR no log. E o comprovante tem de ser um dos da reserva (o da última tentativa, ou o de uma anterior do mesmo atendimento, que talvez tenha sido o que chegou ao n8n); a linha fica com o que confirmou, e o pagamento e o `vendido_em` saem dele. A trava não prova que o n8n **aceitou** a venda (quem tem sessão pode emitir um comprovante e chamar a rota direto): o comprovante que o n8n não validou passa, como o contrato pede, com um WARNING `não passou pela validação do n8n` no log, com o protocolo e a sessão; e a coordenação ainda aprova cada pendente no Eliteens. O corpo fora da forma (tipos, datas, origem, modalidade, `ELT-AAAA-MM`) é 400, também sem gravar. Responde `{protocolo, situacao}`: 201 quando confirma a reserva (`reservado` → `pendente_envio`, com o corpo) e tenta o envio; 200 no mesmo protocolo de novo com o mesmo comprovante (a tela repetindo: sem outro POST ao Eliteens). O mesmo protocolo com um comprovante que **não é da reserva** é outra venda que sorteou os mesmos cinco dígitos: 409, nada gravado e um ERROR no log, para não calar o segundo aluno.
+  - **O corpo** é montado no servidor, campo a campo, no contrato do Eliteens para a venda com a ficha (TSK-1865). O que a tela manda a mais (um `cpf`, um `nascimento`, um `endereco` do jovem, um `pagamento`) fica para trás: **do jovem, só o nome**. A `ficha` é a da reserva (o mesmo token que foi ao contrato pelo n8n, e a validade); o `pagamento` sai do que o comprovante **assinou**; o `consultor`, da sessão (nome e e-mail); o `vendido_em`, da emissão do comprovante, em Brasília. O `responsavel` não vai (a família o preenche na ficha):
 
     ```json
     {"numero_venda": "ELT-261210312345", "vendido_em": "2026-12-10T09:00:12-03:00",
      "consultor": {"nome": "Carla Consultora", "email": "carla.consultora@exemplo.invalid"},
-     "aluno": {"nome": "Caio Fagundes Albuquerque", "nascimento": "2011-03-15", "email": "caio.albuquerque@exemplo.invalid"},
-     "responsavel": {"nome": "Renata Fagundes Albuquerque", "whatsapp": "48998761234", "email": "renata.albuquerque@exemplo.invalid"},
+     "aluno": {"nome": "Caio Fagundes Albuquerque"},
+     "contratante": {"tipo": "PF", "nome": "Renata Fagundes Albuquerque",
+                     "endereco": "Rua das Acácias, 210 - Apto 302 - Centro - Florianópolis/SC - 88010-400",
+                     "telefone": "48998761234", "email": "renata.albuquerque@exemplo.invalid"},
+     "ficha": {"token": "<o token da reserva>", "expira_em": "2027-01-09T09:00:12-03:00"},
      "empresa": null,
      "origem": "pro", "modalidade": "completa", "turma": "ELT-2026-12", "inicio": "2027-02-01",
      "pagamento": {"forma": "boleto", "qtd_parcelas": 12, "valor_parcela": 547, "valor_total": 6564}}
     ```
 
-    Na **PF**, o `responsavel` é o contratante (nome; o telefone vira `whatsapp`; e-mail) e `empresa` é `null`. Na **PJ**, o `responsavel` é o informado na etapa Participante, e `empresa` leva `{cnpj, nome}` (só dígitos e a razão social).
-  - **Gravar antes de enviar:** cada venda vira uma linha `PreCadastroEliteens` (migration `eliteens/0001`) com o protocolo (único), o id do comprovante, o corpo, a `situacao`, as `tentativas`, o `ultimo_erro` e o `enviado_em`. Só depois vem o POST (timeout de 5 s, sem seguir redirecionamento). O que o Eliteens responde decide a situação:
+    Na **PF**, o `contratante` leva o `telefone` e o `email` quando a venda os tem. Na **PJ**, o `contratante` é `{tipo: "PJ", nome (a razão social), endereco}`, sem telefone nem e-mail (o Eliteens não os lê na PJ), e `empresa` leva `{cnpj, nome}` (só dígitos e a razão social). O `endereco` é o do contratante numa linha, cortado em 300 letras.
+  - **Gravar antes de enviar:** cada venda vira uma linha `PreCadastroEliteens` (migrations `eliteens/0001` e, com a reserva, `0002`) com o protocolo (único), o id do comprovante, o corpo, a `situacao`, as `tentativas`, o `ultimo_erro`, o `enviado_em` e, desde a TSK-1866, o `ficha_token`, a `ficha_expira_em`, o `reservado_por`, o `atendimento` e os `comprovantes` (os das tentativas). A linha nasce `reservado` (sem corpo) no *Finalizar*; a confirmação depois do n8n grava o corpo e a passa a `pendente_envio`. Só depois vem o POST (timeout de 5 s, sem seguir redirecionamento). O que o Eliteens responde decide a situação:
 
     | Eliteens | Situação | Reenvio |
     |---|---|---|
-    | 201 `{id}` (nova) ou 200 `{id}` (o mesmo `numero_venda`) | `enviado` (e o corpo sai da linha) | — |
+    | 201 `{id}` (nova) ou 200 `{id}` (o mesmo `numero_venda`) | `enviado` (e o corpo e o token da ficha saem da linha: dali em diante, quem gera link novo é o Eliteens) | — |
     | 400 (validação), 401 (chave), 413 (corpo > 16 KB), outro 4xx, 3xx | `erro`, com o motivo (o status, o código e os NOMES dos campos) | não. A chave, a URL: corrija e use `--incluir-erros`. O dado (400, 413): o aluno vai à mão |
     | 5xx (o 503 é o Eliteens sem a chave dele), 408, 429, timeout, rede, ou um 200/201 sem o `id` (talvez nem seja o Eliteens) | `pendente_envio` | sim, pelo cron |
-    | sem `ELITEENS_URL` ou `ELITEENS_INTEGRACAO_CHAVE` no ambiente | `pendente_envio`, sem contar tentativa, com um aviso no log | sim, quando configurar |
+    | sem `ELITEENS_INTEGRACAO_CHAVE` no ambiente (sem a `ELITEENS_URL`, a reserva nem acontece, e a venda não sai) | `pendente_envio`, sem contar tentativa, com um aviso no log | sim, quando configurar |
 
-  - **Reenvio:** `python manage.py reenviar_pre_cadastros_eliteens` manda de novo os `pendente_envio` (o mesmo corpo gravado), até o teto de tentativas (`--teto`, padrão 48: um dia com o cron a cada 30 minutos); no teto, vira `erro`. `--incluir-erros` dá uma tentativa a cada `erro` de configuração (depois de corrigir a chave de um 401, por exemplo; os de dado, 400 e 413, ficam de fora, porque a coordenação os cadastra à mão), `--protocolo ELT-…` escolhe linhas pelo número (qualquer uma não enviada), e `--listar` só mostra os pendentes e os com erro. A linha do cron e como ver os pendentes estão no RUNBOOK, *Eliteens*. O Eliteens não duplica o mesmo `numero_venda`: reenviar é seguro.
-  - **A tela:** a venda é "Venda enviada!" em qualquer caso. Se o pré-cadastro não chegou, uma linha discreta: **"O cadastro no Eliteens será reenviado."** quando o Lobby gravou e ficou `pendente_envio` (o Eliteens fora ou lento; o reenvio cuida); **"O Eliteens recusou o cadastro: avise a coordenação."** quando ficou `erro` (ninguém reenvia sozinho); e **"O cadastro no Eliteens não foi registrado: avise a coordenação."** quando nem o Lobby gravou (o backend sem responder depois de três tentativas, venda sem comprovante, sessão que caiu, o 409): aí ninguém reenvia. O 401 desta chamada não derruba a sessão (ela não passa pelo `apiFetch`, como o sinal de presença). Enquanto o pré-cadastro vai (segundos), o botão é "Registrando no Eliteens…" e o *Novo cadastro* espera: trocar de atendimento descartaria a resposta, e com ela o aviso. A venda que o n8n **bloqueou** (`received: false`, o ramo *Bloquear* do [`N8N-VALIDACAO`](deploy/N8N-VALIDACAO.md)) não manda o pré-cadastro, e a linha é **"A venda ficou para conferência, e o cadastro no Eliteens não foi feito: avise a coordenação."**
+  - **Reenvio:** `python manage.py reenviar_pre_cadastros_eliteens` manda de novo os `pendente_envio` (o mesmo corpo gravado), até o teto de tentativas (`--teto`, padrão 48: um dia com o cron a cada 30 minutos); no teto, vira `erro`. `--incluir-erros` dá uma tentativa a cada `erro` de configuração (depois de corrigir a chave de um 401, por exemplo; os de dado, 400 e 413, ficam de fora, porque a coordenação os cadastra à mão), `--protocolo ELT-…` escolhe linhas pelo número (qualquer uma não enviada), e `--listar` só mostra (sem mandar nem apagar nada) os pendentes, os com erro e as reservas, marcando a reserva cujo comprovante o n8n validou. A linha do cron e como ver os pendentes estão no RUNBOOK, *Eliteens*. O Eliteens não duplica o mesmo `numero_venda`: reenviar é seguro, e vai com o mesmo token.
+  - **A reserva nunca confirmada** (TSK-1866: a venda que o n8n bloqueou, a que não saiu, a aba fechada no meio) fica `reservado` e **nunca vai ao Eliteens**: nem pelo cron, nem pelo `--protocolo`, nem pelo `--incluir-erros`. Cada passada do reenvio (não o `--listar`) **apaga** as `reservado` com mais de 30 dias, mesmo sem a integração configurada ("N reserva(s) do link da ficha com mais de 30 dias, sem a venda confirmada, apagada(s)."): o link já venceu, e o token não serve a ninguém. A que tinha um comprovante validado pelo n8n (o contrato pode ter saído com o link, e o `--listar` a marcava) deixa antes um ERROR no log, com o protocolo, para a coordenação conferir se o aluno foi cadastrado à mão.
+  - **A tela:** a venda é "Venda enviada!" em qualquer caso. Se o pré-cadastro não chegou, uma linha discreta: **"O cadastro no Eliteens será reenviado."** quando o Lobby gravou e ficou `pendente_envio` (o Eliteens fora ou lento; o reenvio cuida); **"O Eliteens recusou o cadastro: avise a coordenação."** quando ficou `erro` (ninguém reenvia sozinho); e **"O cadastro no Eliteens não foi registrado: avise a coordenação."** quando nem o Lobby gravou (o backend sem responder depois de três tentativas, sessão que caiu, os 409 — inclusive o da venda sem reserva): aí ninguém reenvia. O 401 desta chamada não derruba a sessão (ela não passa pelo `apiFetch`, como o sinal de presença). Enquanto o pré-cadastro vai (segundos), o botão é "Registrando no Eliteens…" e o *Novo cadastro* espera: trocar de atendimento descartaria a resposta, e com ela o aviso. A venda que o n8n **bloqueou** (`received: false`, o ramo *Bloquear* do [`N8N-VALIDACAO`](deploy/N8N-VALIDACAO.md)) não manda o pré-cadastro, e a linha é **"A venda ficou para conferência, e o cadastro no Eliteens não foi feito: avise a coordenação."**
   - **Venda com CNPJ de teste** (TSK-1846): o pré-cadastro com um CNPJ da lista não é gravado nem enviado, nem pelo cron (ver *Venda com CNPJ de teste*, acima). A rota responde 422.
-  - **Dado de menor:** nada do corpo vai ao log (só o protocolo, a situação e o motivo), o `/django-admin/` mostra a linha sem o corpo, e o corpo é apagado da linha quando o Eliteens o recebe: só os pendentes e os com erro o guardam.
+  - **Dado de menor:** nada do corpo vai ao log (só o protocolo, a situação e o motivo), o `/django-admin/` mostra a linha sem o corpo e sem o token (só a validade do link), e o corpo e o token são apagados da linha quando o Eliteens o recebe: só os pendentes e os com erro os guardam (e as reservas, o token). **O token da ficha nunca vai a log nem a mensagem de erro**: só sai na resposta da reserva, dentro do `ficha_url`.
 - **Formulário DH** — `POST https://n8n.sejaap.com.br/webhook/lobby-dh` → payload do Recrutamento e Seleção: `contratante` (empresa, representante, endereço, e-mail) e `quadro_comercial`, uma entrada por vaga (`cargo`, `quantidade`, `salario_referencia`, `adiantamento`, `adiantamento_calculado`, `adiantamento_negociado`, `data_pagamento`, `tipo_pagamento`), mais `totais` (com `percentual_adiantamento`), `autorizado_por` e o `comprovante`. O adiantamento é **50% do salário de referência**, calculado pelo formulário e travado — só a autorização de um gerente/diretoria (Conecta ID) libera a edição, e ela vale só para aquela venda.
   - `protocolo` — código da venda gerado no cliente e exibido como **Protocolo** na tela de sucesso. Formato `SSS-YYMMDDPRRRRR`: `SSS` = sigla de 3 letras do produto (`PRO`/`GES`/`EVO`…), `YYMMDD` = data da venda, `P` = dígito da forma de pagamento da entrada (Pix=0, cartão crédito=1, cartão débito=2, boleto=3, permuta=4, link=5, recorrência=6), `RRRRR` = 5 dígitos aleatórios. Ex.: `PRO-260701005821`.
 - **Pix (entrada)** — `POST https://n8n.sejaap.com.br/webhook/907bbfb8-…`. Contrato esperado:

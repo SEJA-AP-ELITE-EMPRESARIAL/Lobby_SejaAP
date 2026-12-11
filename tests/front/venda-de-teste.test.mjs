@@ -497,8 +497,8 @@ function vendaEliteens(l, cnpj, { tipo = 'PJ' } = {}) {
     eltNome: 'Renata Fagundes Albuquerque', eltCpf: '775.927.214-65',
     eltEmail: 'financeiro@exemplo.invalid', eltTelefone: '(48) 3222-1100',
     cep: '88010-001', endereco: 'Rua Felipe Schmidt', numero: '515', bairro: 'Centro', cidade: 'Florianópolis', estado: 'SC',
-    eltParNome: 'Caio Fagundes Albuquerque', eltParNascimento: '2011-03-15', eltParEmail: 'caio@exemplo.invalid',
-    eltRespNome: 'Marcos Fagundes Albuquerque', eltRespWhatsapp: '(48) 99123-7654', eltRespEmail: 'marcos@exemplo.invalid',
+    // Do participante, só o nome (TSK-1866).
+    eltParNome: 'Caio Fagundes Albuquerque',
     eltOrigem: 'externo', eltModalidade: 'presencial', eltTurmaInicio: '2027-02-01',
   };
 }

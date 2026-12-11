@@ -283,13 +283,15 @@ LOBBY_CASAIS_CONSULTAS_POR_HORA = max(1, int(os.environ.get("LOBBY_CASAIS_CONSUL
 EVENTOS_API_URL = os.environ.get("EVENTOS_API_URL", "https://eventos.sejaap.com.br").strip()
 LOBBY_INTEGRACAO_CHAVE = os.environ.get("LOBBY_INTEGRACAO_CHAVE", "").strip()
 
-# === Pré-cadastro no Eliteens (TSK-1850) ===
+# === Pré-cadastro no Eliteens (TSK-1850) e o link da ficha (TSK-1866) ===
 # Depois da venda do Eliteens, o backend manda o pré-cadastro do aluno ao app do
 # Eliteens (`apps/eliteens/cliente.py`), com esta chave no `Authorization: Chave`;
-# o navegador nunca a vê. Sem a URL ou sem a chave, o pré-cadastro é GRAVADO e
-# fica pendente de envio, com um aviso no log; a venda segue. A URL tem de ser
-# https (http só no loopback, o dos testes). Sem valor de produção aqui: vem do
-# .env (ver o .env.example e o RUNBOOK).
+# o navegador nunca a vê. Sem a chave, o pré-cadastro é GRAVADO e fica pendente
+# de envio, com um aviso no log; a venda segue. A URL é também o começo do link
+# da ficha do participante (`{ELITEENS_URL}/ficha/<token>`, TSK-1866), reservado
+# ANTES do n8n: SEM A URL, a reserva falha e a venda do Eliteens não sai do
+# Finalizar. A URL tem de ser https (http só no loopback, o dos testes). Sem
+# valor de produção aqui: vem do .env (ver o .env.example e o RUNBOOK).
 ELITEENS_URL = os.environ.get("ELITEENS_URL", "").strip()
 ELITEENS_INTEGRACAO_CHAVE = os.environ.get("ELITEENS_INTEGRACAO_CHAVE", "").strip()
 
@@ -416,6 +418,10 @@ REST_FRAMEWORK = {
         # duas repetições se o Lobby não responder). Cada comprovante novo do
         # Eliteens seria um POST ao app de lá.
         "eliteens_pre_cadastro": os.environ.get("LOBBY_RATE_ELITEENS_PRE_CADASTRO", "60/hour"),
+        # A reserva do link da ficha do Eliteens (TSK-1866), por pessoa: uma por
+        # clique no Finalizar. Sem ela a venda não vai ao n8n, então o teto é
+        # folgado; existe para uma sessão não encher a tabela de reservas.
+        "eliteens_ficha": os.environ.get("LOBBY_RATE_ELITEENS_FICHA", "60/hour"),
         # Integração com o Conecta (TSK-1059, ADR-002 §10.4). Toda chamada sai do
         # MESMO IP, o do servidor do Conecta: teto por IP limitaria o portal
         # inteiro de uma vez. Depois da asserção a chamada tem pessoa, e o teto é

@@ -31,8 +31,9 @@ O MESMO CUIDADO DOS OUTROS CLIENTES (`apps/eventos/plataforma.py`)
   anda em texto claro;
 - teto curto (`TIMEOUT`): a primeira tentativa é feita dentro da requisição do
   consultor, que já está na tela de sucesso da venda;
-- NADA do corpo vai ao log (é dado de menor): só o número da venda, o status e
-  o código de erro do contrato, e os NOMES dos campos recusados.
+- NADA do corpo vai ao log (é dado de menor, e desde a TSK-1866 leva o token
+  da ficha): só o número da venda, o status e o código de erro do contrato, e
+  os NOMES dos campos recusados.
 """
 import http.client
 import json
@@ -74,22 +75,45 @@ class Resultado:
     id: int | None = None
 
 
-def configuracao():
-    """`(url_base, chave)` com a integração ligada; `None` sem URL, sem chave, ou
-    com a URL fora de https (fora do loopback) — esta com um ERROR no log."""
-    chave = str(getattr(settings, "ELITEENS_INTEGRACAO_CHAVE", "") or "").strip()
+def url_base():
+    """A `ELITEENS_URL`, sem a barra do fim; `None` sem ela, ou com ela fora de
+    https (fora do loopback), com consulta (`?`), fragmento (`#`) ou usuário e
+    senha — estas com um ERROR no log.
+
+    É o começo do link da ficha (TSK-1866, `{ELITEENS_URL}/ficha/<token>`), que
+    não precisa da chave, e da rota do pré-cadastro (`configuracao`). A
+    consulta e o fragmento ficariam ANTES do `/ficha/<token>` (o link sairia
+    quebrado no contrato), e o usuário e a senha iriam no link à família."""
     url = str(getattr(settings, "ELITEENS_URL", "") or "").strip().rstrip("/")
-    if not chave or not url:
+    if not url:
         return None
     try:
         partes = urlsplit(url)
     except ValueError:
         partes = None
     if partes is None or not partes.hostname:
-        logger.error("pré-cadastro do Eliteens: ELITEENS_URL inválida; a integração fica desligada")
+        logger.error("Eliteens: ELITEENS_URL inválida; a integração fica desligada")
         return None
     if partes.scheme != "https" and not (partes.scheme == "http" and partes.hostname in LOOPBACK):
-        logger.error("pré-cadastro do Eliteens: ELITEENS_URL tem de ser https; a integração fica desligada")
+        logger.error("Eliteens: ELITEENS_URL tem de ser https; a integração fica desligada")
+        return None
+    if partes.query or partes.fragment or "?" in url or "#" in url or partes.username or partes.password:
+        logger.error(
+            "Eliteens: ELITEENS_URL tem de ser só o endereço base (sem ?, # nem usuário e senha); "
+            "a integração fica desligada"
+        )
+        return None
+    return url
+
+
+def configuracao():
+    """`(url_base, chave)` com a integração ligada; `None` sem URL, sem chave, ou
+    com a URL fora de https (fora do loopback) — esta com um ERROR no log."""
+    chave = str(getattr(settings, "ELITEENS_INTEGRACAO_CHAVE", "") or "").strip()
+    if not chave or not str(getattr(settings, "ELITEENS_URL", "") or "").strip():
+        return None
+    url = url_base()
+    if url is None:
         return None
     return url, chave
 
