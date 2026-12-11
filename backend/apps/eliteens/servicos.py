@@ -479,6 +479,9 @@ def registrar(corpo, consultor):
     reserva.refresh_from_db()
     if not confirmou:
         return _a_mesma_venda(reserva, comprovante), False
+    # A primeira tentativa vai na ordem do contrato, como antes da TSK-1866: o
+    # `jsonb` do Postgres devolve as chaves em outra ordem (o JSON é o mesmo).
+    reserva.corpo = corpo_do_eliteens
     tentar_enviar(reserva)
     return reserva, True
 
