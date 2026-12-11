@@ -130,6 +130,8 @@ async function validar(request, valores, comprovante = null) {
 
 test.beforeEach(async ({ request }) => {
   await request.post(`${CONECTA}/_clientes/limpar`);
+  // O `_recebidos == []` do Eliteens não pode depender de outro spec ter limpado antes.
+  await request.post(`${ELITEENS}/_limpar`);
 });
 
 test('Elite com 11.111.111/1000-00: o inválido fora da lista recusado, a tela inteira, e nada vai ao n8n', async ({ page, request }) => {
