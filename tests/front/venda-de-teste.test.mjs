@@ -325,6 +325,43 @@ test('a aba recarregada com o backend fora: vale a lista que a rota deu antes, e
   assert.ok(enviada instanceof depois.VendaDeTeste);
   assert.equal(n8n(depois).length, 0);
   assert.equal(depois.fetch.para('/api/venda/comprovante').length, 0);
+  // Com a lista da reserva, o envio perguntou à rota de novo (e ela seguia fora).
+  assert.equal(depois.fetch.para('/api/venda/cnpjs-de-teste').length, 2);
+  assert.equal(depois.cnpjsDeTeste.daReserva, true);
+});
+
+test('a lista da reserva não fica presa: com a rota de volta, o envio decide pela lista dela', async () => {
+  // A reserva da aba ainda tem o CNPJ que o servidor tirou da lista.
+  const guarda = guardaEmMemoria();
+  guarda.setItem('lobby.cnpjsDeTeste', JSON.stringify({ cnpjs: LISTA }));
+  const semOReal = Object.fromEntries(Object.entries(LISTA).filter(([, nome]) => nome !== null));
+  let noAr = false;
+  const l = lobby({
+    lista: null,
+    guarda,
+    regra: (url) => (url === '/api/venda/cnpjs-de-teste' && !noAr ? resposta(503, {})
+      : url === '/api/venda/cnpjs-de-teste' ? resposta(200, { cnpjs: semOReal })
+        : regraPadrao(url)),
+  });
+  // Abriu com a rota fora: vale a reserva.
+  assert.equal(await l.carregaCnpjsDeTeste(), false);
+  assert.equal(l.cnpjsDeTeste.daReserva, true);
+  assert.equal(l.ehCnpjDeTeste(NO_PAPEL_DO_REAL), true);
+
+  // A rota voltou antes do Finalizar: o envio pergunta, e a venda sai como de verdade.
+  noAr = true;
+  const enviada = await l.enviaVenda(envio(l, NO_PAPEL_DO_REAL));
+  assert.deepEqual(enviada, { received: true });
+  assert.equal(n8n(l).length, 1);
+  assert.equal(n8n(l)[0].corpo.comprovante, 'uuid.hmac');
+  assert.equal(l.cnpjsDeTeste.daReserva, false);
+  assert.deepEqual(JSON.parse(guarda.itens.get('lobby.cnpjsDeTeste')), { cnpjs: semOReal });
+
+  // Com a lista da rota, o envio seguinte não pergunta de novo; o falso segue de teste.
+  const deTeste = await l.enviaVenda(envio(l, FALSO_1));
+  assert.ok(deTeste instanceof l.VendaDeTeste);
+  assert.equal(l.fetch.para('/api/venda/cnpjs-de-teste').length, 2);
+  assert.equal(n8n(l).length, 1);
 });
 
 test('a reserva só vale sem a lista da rota, e a estragada é ignorada', async () => {
