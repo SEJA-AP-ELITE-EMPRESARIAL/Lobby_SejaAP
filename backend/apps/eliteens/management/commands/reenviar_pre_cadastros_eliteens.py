@@ -23,8 +23,14 @@ POST, e a recusa conta como tentativa na saída.
 Sem `ELITEENS_URL` ou `ELITEENS_INTEGRACAO_CHAVE` no ambiente, não tenta nada,
 avisa e sai com 0: o pendente espera a configuração.
 
+A reserva do link da ficha (TSK-1866, `reservado`) nunca é reenviada, nem pelo
+`--protocolo`: sem a confirmação depois do n8n, não há venda a mandar. A que
+passou de 30 dias (`servicos.VIDA_DA_RESERVA`) sem ser confirmada (a venda
+bloqueada pelo n8n, a que não saiu) é APAGADA a cada passada (não no
+`--listar`), mesmo sem a integração configurada.
+
 A saída mostra o protocolo, a situação, as tentativas e o motivo — nunca o
-corpo (é dado de menor).
+corpo (é dado pessoal) nem o token da ficha.
 """
 import logging
 
@@ -65,7 +71,7 @@ class Command(BaseCommand):
         parser.add_argument(
             "--listar",
             action="store_true",
-            help="Só lista os pendentes de envio e os com erro, sem enviar nada.",
+            help="Só lista os pendentes de envio, os com erro e as reservas do link, sem enviar nem apagar nada.",
         )
 
     def handle(self, *args, incluir_erros=False, teto=servicos.TETO_DE_TENTATIVAS, listar=False, protocolos=None,
@@ -75,6 +81,12 @@ class Command(BaseCommand):
         if listar:
             self.listar()
             return
+
+        apagadas = servicos.apagar_reservas_vencidas()
+        if apagadas:
+            aviso = f"{apagadas} reserva(s) do link da ficha com mais de 30 dias, sem a venda confirmada, apagada(s)."
+            logger.info(aviso)
+            self.stdout.write(aviso)
 
         if cliente.configuracao() is None:
             pendentes = PreCadastroEliteens.objects.filter(situacao=Situacao.PENDENTE_ENVIO).count()
@@ -118,5 +130,6 @@ class Command(BaseCommand):
         )
         self.stdout.write(
             f"{por_situacao.get(Situacao.PENDENTE_ENVIO, 0)} pendente(s) de envio, "
-            f"{por_situacao.get(Situacao.ERRO, 0)} com erro, {por_situacao.get(Situacao.ENVIADO, 0)} enviado(s)."
+            f"{por_situacao.get(Situacao.ERRO, 0)} com erro, {por_situacao.get(Situacao.ENVIADO, 0)} enviado(s), "
+            f"{por_situacao.get(Situacao.RESERVADO, 0)} reserva(s) do link sem a venda confirmada."
         )

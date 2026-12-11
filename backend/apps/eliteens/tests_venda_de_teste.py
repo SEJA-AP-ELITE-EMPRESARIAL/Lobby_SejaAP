@@ -78,19 +78,20 @@ class RotaTest(Base):
 
     def test_separador_fora_da_mascara_tambem_e_recusado_sem_gravar(self):
         """A limpeza da tela tira todo não dígito; a conferência do corpo cru, só
-        a máscara. O CNPJ que só vira o de teste na limpeza também não é gravado."""
-        token = self.comprovante()
+        a máscara. O CNPJ que só vira o de teste na limpeza também não confirma
+        a reserva (TSK-1866): ela fica como estava, e nada vai ao Eliteens."""
+        token = self.validado(self.reservado())
         for cnpj in ("11,111,111/1000-00", "(11111111100000)", "11111111100000x"):
             with self.subTest(cnpj=cnpj), self.assertLogs("apps.eliteens", level="WARNING"):
                 resposta = self.envia(pre_de_teste(cnpj), token)
                 self.assertEqual(resposta.status_code, 422, resposta.content)
                 self.assertEqual(resposta.json(), {"erro": RECUSA_DO_PRE_CADASTRO})
-        self.assertNadaGravado()
+        self.assertSoAReserva()
 
     def test_a_venda_ja_gravada_nao_e_devolvida_para_o_cnpj_de_teste(self):
         """O mesmo protocolo de uma linha que existe, agora com o CNPJ de teste:
         a recusa vem antes, e a linha fica como está."""
-        token = self.comprovante()
+        token = self.validado(self.reservado())
         self.assertEqual(self.envia(pre_pj(), token).status_code, 201)
         with self.assertLogs("apps.eliteens", level="WARNING"):
             resposta = self.envia(pre_de_teste(FALSO_1), token)
@@ -99,11 +100,10 @@ class RotaTest(Base):
         self.assertEqual(PreCadastroEliteens.objects.get().situacao, Situacao.ENVIADO)
 
     def test_pf_e_pj_de_verdade_seguem(self):
-        token = self.comprovante()
-        self.assertEqual(self.envia(pre_pj(), token).status_code, 201)
+        self.assertEqual(self.vende(pre_pj()).status_code, 201)
         self.assertEqual(self.recebidas[0]["corpo"]["empresa"], EMPRESA)
         outro = "ELT-261210300002"
-        self.assertEqual(self.envia(pre_pf(protocolo=outro), self.comprovante(protocolo=outro)).status_code, 201)
+        self.assertEqual(self.vende(pre_pf(protocolo=outro), protocolo=outro).status_code, 201)
         self.assertEqual(len(self.recebidas), 2)
 
 

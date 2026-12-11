@@ -1,38 +1,55 @@
 """
-O pré-cadastro do aluno no Eliteens, pelo servidor (TSK-1850).
+O pré-cadastro do aluno no Eliteens, pelo servidor (TSK-1850), com o link da
+ficha do participante (TSK-1866).
 
 O CAMINHO
 
-1. A venda vai ao n8n pelo navegador, como sempre (com o comprovante).
-2. Com o sucesso, a tela chama `POST /api/venda/eliteens/pre-cadastro` com a
-   sessão do Lobby, o `preCadastroDoEliteens(d, protocolo)` e o comprovante.
-3. Aqui (`registrar`): o comprovante tem de ser DESTA venda — assinado por este
-   servidor, do fluxo `eliteens` e com o mesmo protocolo. Sem essa trava,
-   qualquer sessão criaria aluno pendente no Eliteens com o número de qualquer
-   venda. A trava NÃO prova que o n8n aceitou a venda (um consultor pode emitir
-   um comprovante e chamar a rota direto): o comprovante que o n8n não validou
-   passa, com um WARNING no log, e a coordenação ainda aprova cada pendente lá.
-4. O corpo do contrato do Eliteens (TSK-1849) é montado AQUI (`montar_corpo`):
-   o jovem, o responsável e a empresa da tela, o consultor da sessão, a data
-   da venda e o pagamento do que o comprovante ASSINOU (nunca do que o
-   navegador mandou à parte). CPF e endereço do jovem nunca entram: o corpo é
+1. No *Finalizar*, a tela pede o comprovante da venda e, ANTES do n8n, a
+   reserva do link da ficha: `POST /api/venda/eliteens/ficha`, com a sessão, o
+   comprovante e o número da venda (`reservar_ficha`). Aqui: o comprovante tem
+   de ser DESTA venda (assinado por este servidor, do fluxo `eliteens`, com o
+   mesmo protocolo e ainda na validade), e a linha nasce `reservado`, com o
+   token (`secrets.token_urlsafe(32)`) e a validade (30 dias da venda). A
+   resposta é o `ficha_url` (`{ELITEENS_URL}/ficha/<token>`) e a
+   `ficha_expira_em`, que vão no `participante` do JSON do n8n: o link chega à
+   família junto com o contrato. O mesmo protocolo, da mesma pessoa, devolve
+   sempre o mesmo link (o *Finalizar* pode ser repetido, com outro comprovante);
+   de outra pessoa, ou já confirmado, é 409 — nunca o link de outra família.
+   Sem link (a reserva falhou), a tela NÃO manda a venda ao n8n.
+2. A venda vai ao n8n pelo navegador, como sempre (com o comprovante).
+3. Com o sucesso, a tela chama `POST /api/venda/eliteens/pre-cadastro` com a
+   sessão, o `preCadastroDoEliteens(d, protocolo)` e o comprovante que foi ao
+   n8n (`registrar`): o mesmo da última reserva. Sem reserva, 409 e nada é
+   gravado (uma aba de antes da TSK-1866). A trava NÃO prova que o n8n aceitou
+   a venda (um consultor pode emitir um comprovante e chamar a rota direto): o
+   comprovante que o n8n não validou passa, com um WARNING no log, e a
+   coordenação ainda aprova cada pendente lá.
+4. O corpo do contrato do Eliteens (TSK-1865) é montado AQUI (`montar_corpo`):
+   do jovem só o nome; o contratante e a empresa da tela; o link (o token da
+   reserva); o consultor da sessão, a data da venda e o pagamento do que o
+   comprovante ASSINOU (nunca do que o navegador mandou à parte). O corpo é
    montado campo a campo, e o resto do que vier é ignorado.
-5. Grava `PreCadastroEliteens` e só então tenta o POST (`tentar_enviar`). O
-   mesmo protocolo de novo (o mesmo comprovante) não grava outra linha nem faz
+5. A reserva vira `pendente_envio`, com o corpo, e só então vem o POST
+   (`tentar_enviar`). A mesma confirmação de novo (o mesmo comprovante) não faz
    outro POST; com OUTRO comprovante é outra venda que sorteou o mesmo número,
    e a rota responde 409.
 
 A falha do Eliteens não volta à venda: a linha fica `pendente_envio` e o
-`manage.py reenviar_pre_cadastros_eliteens` (o cron) tenta de novo, até o teto
-(`TETO_DE_TENTATIVAS`). Recusa do Eliteens (4xx) vira `erro`, sem reenvio
-sozinho. Quando o Eliteens o recebe, o corpo é apagado da linha.
+`manage.py reenviar_pre_cadastros_eliteens` (o cron) tenta de novo, com o mesmo
+token, até o teto (`TETO_DE_TENTATIVAS`). Recusa do Eliteens (4xx) vira `erro`,
+sem reenvio sozinho. Quando o Eliteens o recebe (200/201), o corpo e o token
+são apagados da linha: dali em diante, quem gera link novo é o Eliteens. A
+reserva nunca confirmada (a venda que o n8n bloqueou, a que não saiu) nunca vai
+ao Eliteens, e o reenvio a apaga depois de `VIDA_DA_RESERVA`.
 
-NADA do corpo vai ao log: é dado de menor. O log leva o protocolo, a situação e
-o motivo (o status e o código do contrato, e os NOMES dos campos recusados).
+NADA do corpo vai ao log: é dado pessoal, e leva o token. O log leva o
+protocolo, a situação e o motivo (o status e o código do contrato, e os NOMES
+dos campos recusados). O token nunca vai a log nem a mensagem de erro.
 """
 import datetime
 import logging
 import re
+import secrets
 from decimal import Decimal, InvalidOperation
 
 from django.db import IntegrityError, transaction
@@ -56,17 +73,29 @@ TETO_DE_TENTATIVAS = 48
 # O reenvio deixa de lado a linha recém-criada: a primeira tentativa é a da
 # própria rota, que pode estar no ar (o `cliente.TIMEOUT`).
 ESPERA_DO_REENVIO = datetime.timedelta(minutes=2)
+# O link da ficha vale 30 dias a partir da venda (a emissão do comprovante); o
+# Eliteens aceita de hoje a hoje + 90. A reserva que não foi confirmada nesse
+# tempo (a venda bloqueada pelo n8n, a que nunca saiu) o reenvio apaga.
+VIDA_DO_LINK = datetime.timedelta(days=30)
+VIDA_DA_RESERVA = datetime.timedelta(days=30)
+# `secrets.token_urlsafe(32)`: 43 letras de [A-Za-z0-9_-]; o Eliteens aceita de 43 a 128.
+BYTES_DO_TOKEN = 32
 
 ORIGENS = ("pro", "externo")
 MODALIDADES = ("completa", "online", "presencial")
 _TURMA = re.compile(r"ELT-\d{4}-(0[1-9]|1[0-2])")
 _DATA = re.compile(r"\d{4}-\d{2}-\d{2}")
-# Os tetos do contrato do Eliteens (TSK-1849), conferidos aqui para o corpo
-# nunca passar dos 16 KB de lá.
+# Os tetos do contrato do Eliteens (TSK-1849 e TSK-1865), conferidos aqui para o
+# corpo nunca passar dos 16 KB de lá.
 MAX_NOME = 120
 MAX_EMPRESA = 200
+MAX_CONTRATANTE = 200
+MAX_ENDERECO = 300
 MAX_EMAIL = 254
 MAX_CONSULTOR = 150
+# O endereço chega da tela em uma linha; uma maior que isto não é endereço.
+MAX_ENDERECO_DA_TELA = 2000
+TIPOS_DE_CONTRATANTE = ("PF", "PJ")
 
 
 class ComprovanteRecusado(Exception):
@@ -79,6 +108,14 @@ class OutraVendaComOMesmoNumero(Exception):
 
 class VendaDeTeste(Exception):
     """O pré-cadastro leva um CNPJ de teste (TSK-1846): não é gravado nem enviado."""
+
+
+class SemReserva(Exception):
+    """A venda não tem o link da ficha reservado (uma aba de antes da TSK-1866)."""
+
+
+class FichaNaoConfigurada(Exception):
+    """Sem a `ELITEENS_URL` (ou fora de https) não há link da ficha para reservar."""
 
 
 class PreCadastroInvalido(Exception):
@@ -133,13 +170,38 @@ def _turma(valor):
     return valor
 
 
+def _opcional(conversor):
+    """O contato que só ajuda (o telefone e o e-mail do contratante): fora da
+    forma, fica de fora, sem recusar o pré-cadastro — a venda já foi."""
+
+    def ler(valor):
+        try:
+            return conversor(valor)
+        except (ValueError, TypeError):
+            return ""
+
+    return ler
+
+
+def _linha(valor, maximo):
+    """Um texto numa linha só, cortado em `maximo` letras (o endereço do
+    contratante: o Eliteens aceita até 300, e ele só ajuda a família)."""
+    if valor is None:
+        valor = ""
+    if not isinstance(valor, str) or len(valor) > MAX_ENDERECO_DA_TELA:
+        raise ValueError
+    return " ".join(valor.split())[:maximo].rstrip()
+
+
 def da_tela(dados):
-    """O pré-cadastro da tela (`preCadastroDoEliteens`), limpo, ou `PreCadastroInvalido`.
+    """O pré-cadastro da tela (`preCadastroDoEliteens`, TSK-1866), limpo, ou `PreCadastroInvalido`.
 
     Confere a FORMA (tipos, tamanhos, datas, as escolhas da etapa Turma); a
-    validação do que é regra do cadastro (e-mail, idade, WhatsApp) é do
-    Eliteens, e a recusa dele fica registrada no `ultimo_erro`. Só os campos
-    conhecidos saem daqui: um `cpf` ou `endereco` a mais fica para trás.
+    validação do que é regra do cadastro é do Eliteens, e a recusa dele fica
+    registrada no `ultimo_erro`. Só os campos conhecidos saem daqui: um `cpf`,
+    um `nascimento` ou um `endereco` do jovem a mais ficam para trás. O telefone
+    e o e-mail do contratante só valem na pessoa física (na empresa, o Eliteens
+    nem os lê).
     """
     if not isinstance(dados, dict):
         raise PreCadastroInvalido(["pre_cadastro"])
@@ -152,17 +214,17 @@ def da_tela(dados):
             erros.append(nome)
 
     ler("nome", lambda v: _texto(v, MAX_NOME, obrigatorio=True))
-    ler("nascimento", _data)
-    ler("email", lambda v: _texto(v, MAX_EMAIL))
 
-    responsavel = dados.get("responsavel")
-    if not isinstance(responsavel, dict):
-        erros.append("responsavel")
-        responsavel = None
+    contratante = dados.get("contratante")
+    if not isinstance(contratante, dict):
+        erros.append("contratante")
+        contratante = None
     else:
-        ler("responsavel.nome", lambda v: _texto(v, MAX_NOME, obrigatorio=True), responsavel)
-        ler("responsavel.whatsapp", lambda v: _digitos(v, 13), responsavel)
-        ler("responsavel.email", lambda v: _texto(v, MAX_EMAIL), responsavel)
+        ler("contratante.tipo", lambda v: _escolha(v, TIPOS_DE_CONTRATANTE), contratante)
+        ler("contratante.nome", lambda v: _texto(v, MAX_CONTRATANTE, obrigatorio=True), contratante)
+        ler("contratante.endereco", lambda v: _linha(v, MAX_ENDERECO), contratante)
+        ler("contratante.telefone", _opcional(lambda v: _digitos(v, 13)), contratante)
+        ler("contratante.email", _opcional(lambda v: _texto(v, MAX_EMAIL)), contratante)
 
     empresa = dados.get("empresa")
     if empresa is not None and not isinstance(empresa, dict):
@@ -180,13 +242,20 @@ def da_tela(dados):
 
     if erros:
         raise PreCadastroInvalido(erros)
+    do_contratante = {
+        "tipo": limpo["contratante.tipo"],
+        "nome": limpo["contratante.nome"],
+        "endereco": limpo["contratante.endereco"],
+    }
+    if do_contratante["tipo"] == "PF":
+        # Opcionais, e só quando a venda os tem; fora do formato, o Eliteens os
+        # ignora sem recusar a venda.
+        for campo in ("telefone", "email"):
+            if limpo[f"contratante.{campo}"]:
+                do_contratante[campo] = limpo[f"contratante.{campo}"]
     return {
-        "aluno": {"nome": limpo["nome"], "nascimento": limpo["nascimento"], "email": limpo["email"]},
-        "responsavel": {
-            "nome": limpo["responsavel.nome"],
-            "whatsapp": limpo["responsavel.whatsapp"],
-            "email": limpo["responsavel.email"],
-        },
+        "aluno": {"nome": limpo["nome"]},
+        "contratante": do_contratante,
         "empresa": (
             {"cnpj": limpo["empresa.cnpj"], "nome": limpo["empresa.nome"]} if empresa is not None else None
         ),
@@ -229,18 +298,26 @@ def consultor_da_sessao(usuario):
     return {"nome": " ".join(nome.split())[:MAX_CONSULTOR], "email": email}
 
 
-def montar_corpo(limpo, comprovante, consultor):
-    """O JSON do contrato do Eliteens (TSK-1849), na ordem dele.
+def instante(quando):
+    """Em Brasília, com o fuso: `2026-12-10T09:00:05-03:00`."""
+    return timezone.localtime(quando).isoformat(timespec="seconds")
+
+
+def montar_corpo(limpo, comprovante, consultor, reserva):
+    """O JSON do contrato do Eliteens para a venda com a ficha (TSK-1865), na ordem dele.
 
     `vendido_em` é a emissão do comprovante (o instante do *Finalizar*, no
-    relógio do servidor), em Brasília e com o fuso.
+    relógio do servidor), em Brasília e com o fuso. A `ficha` é a da reserva:
+    o mesmo token que foi ao contrato, pelo n8n. O `responsavel` não vai: na
+    venda nova, o Eliteens não o lê (a família o preenche na ficha).
     """
     return {
         "numero_venda": comprovante.protocolo,
-        "vendido_em": timezone.localtime(comprovante.emitido_em).isoformat(timespec="seconds"),
+        "vendido_em": instante(comprovante.emitido_em),
         "consultor": consultor_da_sessao(consultor),
         "aluno": limpo["aluno"],
-        "responsavel": limpo["responsavel"],
+        "contratante": limpo["contratante"],
+        "ficha": {"token": reserva.ficha_token, "expira_em": instante(reserva.ficha_expira_em)},
         "empresa": limpo["empresa"],
         "origem": limpo["origem"],
         "modalidade": limpo["modalidade"],
@@ -250,7 +327,7 @@ def montar_corpo(limpo, comprovante, consultor):
     }
 
 
-# --- gravar e enviar --------------------------------------------------------------------
+# --- reservar, confirmar e enviar --------------------------------------------------------
 
 
 def comprovante_da_venda(token, numero_venda):
@@ -266,18 +343,92 @@ def comprovante_da_venda(token, numero_venda):
     return comprovante
 
 
-def registrar(corpo, consultor):
-    """Confere, grava e tenta enviar. Devolve `(pre_cadastro, criado)`.
+def link_da_ficha(base, reserva):
+    """`{ELITEENS_URL}/ficha/<token>`: a página pública da ficha no Eliteens (TSK-1865)."""
+    return f"{base}/ficha/{reserva.ficha_token}"
 
-    O mesmo protocolo de novo devolve a linha que já existe, como está, sem
-    outro POST ao Eliteens (quem cuida do pendente é o reenvio).
+
+def reservar_ficha(corpo, consultor):
+    """Reserva o link da ficha desta venda, ANTES do n8n (TSK-1866).
+
+    Devolve `(reserva, url_base, criada)`. Confere a configuração (sem
+    `ELITEENS_URL`, `FichaNaoConfigurada`) e o comprovante, que tem de ser
+    desta venda e ainda estar na validade (é o do *Finalizar* de agora).
+
+    O mesmo protocolo de novo, da mesma pessoa e ainda `reservado`, devolve a
+    MESMA reserva (o mesmo token e a mesma validade), e guarda o comprovante
+    novo: é ele que vai ao n8n, e que a confirmação vai trazer. De outra pessoa,
+    ou já confirmado, é `OutraVendaComOMesmoNumero` (409), sem mexer em nada:
+    o link da ficha de uma família nunca vai ao contrato de outra.
+    """
+    if not isinstance(corpo, dict):
+        raise PreCadastroInvalido(["corpo"])
+    base = cliente.url_base()
+    if base is None:
+        raise FichaNaoConfigurada()
+    comprovante = comprovante_da_venda(corpo.get("comprovante"), corpo.get("numero_venda"))
+    if comprovante.expirado:
+        raise ComprovanteRecusado("comprovante vencido")
+
+    existente = _gravado(comprovante.protocolo)
+    if existente is None:
+        try:
+            # O ponto de salvamento: duas reservas juntas da mesma venda, a
+            # segunda bate no índice único e acha a primeira.
+            with transaction.atomic():
+                reserva = PreCadastroEliteens.objects.create(
+                    protocolo=comprovante.protocolo,
+                    comprovante=comprovante.pk,
+                    corpo={},
+                    situacao=Situacao.RESERVADO,
+                    ficha_token=secrets.token_urlsafe(BYTES_DO_TOKEN),
+                    ficha_expira_em=comprovante.emitido_em + VIDA_DO_LINK,
+                    reservado_por=consultor,
+                )
+            return reserva, base, True
+        except IntegrityError:
+            existente = _gravado(comprovante.protocolo)
+            if existente is None:
+                raise
+    return _a_mesma_reserva(existente, comprovante, consultor), base, False
+
+
+def _a_mesma_reserva(existente, comprovante, consultor):
+    """A reserva que já existe, se ela é da mesma venda repetindo o *Finalizar*:
+    ainda `reservado` e da mesma pessoa. Guarda o comprovante novo."""
+    if existente.situacao == Situacao.RESERVADO and existente.reservado_por_id == getattr(consultor, "pk", None):
+        if existente.comprovante != comprovante.pk:
+            trocou = PreCadastroEliteens.objects.filter(pk=existente.pk, situacao=Situacao.RESERVADO).update(
+                comprovante=comprovante.pk, atualizado_em=timezone.now(),
+            )
+            existente.refresh_from_db()
+            if trocou:
+                return existente
+        else:
+            return existente
+    logger.error(
+        "reserva da ficha do Eliteens %s: o número já é de outra venda (%s); nada foi reservado",
+        existente.protocolo, existente.situacao,
+    )
+    raise OutraVendaComOMesmoNumero(existente.protocolo)
+
+
+def registrar(corpo, consultor):
+    """Confirma a reserva desta venda, depois do n8n, e tenta enviar. Devolve
+    `(pre_cadastro, confirmado_agora)`.
+
+    A reserva tem de existir (senão `SemReserva`, sem gravar nada) e ser do
+    mesmo comprovante que foi ao n8n (o da última reserva); outro comprovante
+    com o mesmo número é outra venda (`OutraVendaComOMesmoNumero`). A mesma
+    confirmação de novo devolve a linha como está, sem outro POST ao Eliteens
+    (quem cuida do pendente é o reenvio).
 
     Com um CNPJ de teste em qualquer lugar do corpo (TSK-1846; na PJ, o
     `empresa.cnpj`), `VendaDeTeste` antes de tudo: nada é gravado, nada vai ao
     Eliteens, e o comprovante nem é olhado. A tela nem chama a rota na venda de
     teste; quem chega aqui é uma aba antiga ou um POST montado à mão. O CNPJ
     que só vira o de teste na limpeza (separador fora da máscara) é recusado do
-    mesmo jeito, depois do comprovante e antes de gravar.
+    mesmo jeito, depois do comprovante e antes de confirmar.
     """
     if cnpj_de_teste_em(corpo):
         raise VendaDeTeste(RECUSA_DO_PRE_CADASTRO)
@@ -288,16 +439,26 @@ def registrar(corpo, consultor):
         raise PreCadastroInvalido(["pre_cadastro"])
     comprovante = comprovante_da_venda(corpo.get("comprovante"), dados.get("numero_venda"))
 
-    existente = _gravado(comprovante.protocolo)
-    if existente is not None:
-        return _a_mesma_venda(existente, comprovante), False
+    reserva = _gravado(comprovante.protocolo)
+    if reserva is None:
+        # A venda foi ao n8n sem o link (uma aba aberta antes da TSK-1866): sem
+        # a reserva não há token, e o contrato não levou a ficha. A coordenação
+        # cadastra à mão (a tela pede para avisá-la).
+        logger.error(
+            "pré-cadastro do Eliteens %s sem a reserva do link da ficha; nada foi gravado (sessão de %s)",
+            comprovante.protocolo, getattr(consultor, "pk", None),
+        )
+        raise SemReserva(comprovante.protocolo)
+    _a_mesma_venda(reserva, comprovante)
+    if reserva.situacao != Situacao.RESERVADO:
+        return reserva, False
 
-    corpo_do_eliteens = montar_corpo(da_tela(dados), comprovante, consultor)
+    corpo_do_eliteens = montar_corpo(da_tela(dados), comprovante, consultor, reserva)
     if cnpj_de_teste_em(corpo_do_eliteens):
         # A conferência de cima só tira a máscara (ponto, hífen, barra e
         # espaço); a limpeza da tela tira todo não dígito, e um POST montado à
-        # mão ("11,111,111/1000-00") só vira o CNPJ de teste aqui. Antes do
-        # `create`: nem gravado.
+        # mão ("11,111,111/1000-00") só vira o CNPJ de teste aqui. Antes de
+        # confirmar: a reserva fica como está, e nada vai ao Eliteens.
         raise VendaDeTeste(RECUSA_DO_PRE_CADASTRO)
     if comprovante.consumido_em is None:
         # A rota aceita o comprovante só assinado (o contrato da TSK-1850), mas o
@@ -310,20 +471,16 @@ def registrar(corpo, consultor):
             "(/api/venda/validar); confira a venda. Sessão de %s",
             comprovante.protocolo, getattr(consultor, "pk", None),
         )
-    try:
-        # O ponto de salvamento: dois pedidos juntos da mesma venda, o segundo
-        # bate no índice único e acha o primeiro.
-        with transaction.atomic():
-            pre = PreCadastroEliteens.objects.create(
-                protocolo=comprovante.protocolo, comprovante=comprovante.pk, corpo=corpo_do_eliteens,
-            )
-    except IntegrityError:
-        existente = _gravado(comprovante.protocolo)
-        if existente is None:
-            raise
-        return _a_mesma_venda(existente, comprovante), False
-    tentar_enviar(pre)
-    return pre, True
+    # Pelo banco, e só se ainda estiver reservada com este comprovante: dois
+    # pedidos juntos da mesma venda, um confirma e o outro acha a linha.
+    confirmou = PreCadastroEliteens.objects.filter(
+        pk=reserva.pk, situacao=Situacao.RESERVADO, comprovante=comprovante.pk,
+    ).update(situacao=Situacao.PENDENTE_ENVIO, corpo=corpo_do_eliteens, atualizado_em=timezone.now())
+    reserva.refresh_from_db()
+    if not confirmou:
+        return _a_mesma_venda(reserva, comprovante), False
+    tentar_enviar(reserva)
+    return reserva, True
 
 
 def _gravado(protocolo):
@@ -362,10 +519,11 @@ def tentar_enviar(pre, teto=TETO_DE_TENTATIVAS):
         )
         linha.exclude(situacao=Situacao.ENVIADO).update(ultimo_erro=resultado.motivo, atualizado_em=agora)
     elif resultado.tipo == cliente.ENVIADO:
-        # O corpo sai junto: é dado de menor, e o Eliteens já o tem.
+        # O corpo sai junto: é dado pessoal, e o Eliteens já o tem. E o token da
+        # ficha (TSK-1866): dali em diante, quem gera link novo é o Eliteens.
         linha.update(
             situacao=Situacao.ENVIADO, enviado_em=agora, ultimo_erro="", id_no_eliteens=resultado.id,
-            tentativas=F("tentativas") + 1, atualizado_em=agora, corpo={},
+            tentativas=F("tentativas") + 1, atualizado_em=agora, corpo={}, ficha_token="",
         )
     else:
         situacao = Situacao.ERRO if resultado.tipo == cliente.ERRO else Situacao.PENDENTE_ENVIO
@@ -400,10 +558,11 @@ def fila_do_reenvio(incluir_erros=False, teto=TETO_DE_TENTATIVAS, agora=None, pr
     não foi enviado, de qualquer tipo): é a escolha explícita de quem opera,
     e mesmo assim o envio não manda o CNPJ de teste (`cliente.enviar`). A
     linha recém-criada fica de fora (`ESPERA_DO_REENVIO`): a rota pode estar
-    tentando agora."""
+    tentando agora. A `reservado` (TSK-1866) nunca entra, nem pelo número: sem
+    a confirmação depois do n8n, não há venda a mandar."""
     agora = agora or timezone.now()
     if protocolos:
-        filtro = Q(protocolo__in=protocolos) & ~Q(situacao=Situacao.ENVIADO)
+        filtro = Q(protocolo__in=protocolos) & ~Q(situacao__in=(Situacao.ENVIADO, Situacao.RESERVADO))
     else:
         filtro = Q(situacao=Situacao.PENDENTE_ENVIO, tentativas__lt=teto)
         if incluir_erros:
@@ -415,3 +574,15 @@ def fila_do_reenvio(incluir_erros=False, teto=TETO_DE_TENTATIVAS, agora=None, pr
         PreCadastroEliteens.objects.filter(filtro, criado_em__lte=agora - ESPERA_DO_REENVIO)
         .order_by("criado_em", "pk")
     )
+
+
+def apagar_reservas_vencidas(agora=None):
+    """Apaga as reservas do link da ficha (TSK-1866) com mais de
+    `VIDA_DA_RESERVA`, que nunca foram confirmadas: a venda que o n8n bloqueou,
+    a que não saiu, a que ficou numa aba fechada. O link já venceu, e o token
+    não serve a ninguém. Devolve quantas apagou."""
+    agora = agora or timezone.now()
+    apagadas, _ = PreCadastroEliteens.objects.filter(
+        situacao=Situacao.RESERVADO, criado_em__lte=agora - VIDA_DA_RESERVA,
+    ).delete()
+    return apagadas
