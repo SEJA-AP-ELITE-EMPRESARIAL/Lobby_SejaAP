@@ -412,7 +412,9 @@ mesmo Switch, e mais isto:
 **Nada muda no n8n.** A venda com um CNPJ da lista de teste do Lobby (a mesma
 do Conecta, TSK-1844; mora em `backend/apps/vendas/cnpjs_de_teste.py`) **não
 sai do navegador**: nenhum dos seis webhooks de envio é chamado, nem o Pix. A
-tela mostra o payload que teria saído, e acabou ali.
+tela mostra o payload que teria saído, e acabou ali. O pré-cadastro do Eliteens
+(TSK-1850), que vai pelo backend do Lobby e não passa pelo n8n, também não sai
+(o README, *Venda com CNPJ de teste*).
 
 Se uma chegar mesmo assim **com o CNPJ no `comprovante_valores`** (um POST
 montado à mão com ele, ou o Casais de uma aba com a tela de antes do deploy,

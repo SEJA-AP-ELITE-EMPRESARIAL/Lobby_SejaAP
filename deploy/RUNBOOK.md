@@ -661,15 +661,22 @@ A venda com um CNPJ da lista de teste (a mesma do Conecta, TSK-1844: três
 falsos, `11.111.111/1000-00`, `22.222.222/2000-00` e `33.333.333/3000-00`, e um
 real, de uma empresa do dono do sistema) **não sai do Lobby**: nenhum webhook de
 envio do n8n é chamado, e a tela mostra "Venda de TESTE: nada foi enviado" com o
-payload que teria saído. Ver o README, *Venda com CNPJ de teste*. A lista mora
-em `backend/apps/vendas/cnpjs_de_teste.py`; mudou no Conecta, muda lá (e
-o deploy é este mesmo).
+payload que teria saído. O pré-cadastro do Eliteens (TSK-1850), que o backend
+manda ao Eliteens depois da venda, também não: a tela não o pede, a rota o
+recusa (422) sem gravar, e nem o reenvio do cron manda corpo com CNPJ de teste.
+Ver o README, *Venda com CNPJ de teste*. A lista mora em
+`backend/apps/vendas/cnpjs_de_teste.py`; mudou no Conecta, muda lá (e o deploy
+é este mesmo).
 
 **O deploy** é o roteiro [Front + backend](#front--backend): **sem migration**,
 sem variável nova, e **nada no n8n**. Os dois sobem juntos de propósito: a tela
 nova pede a lista ao backend (`GET /api/venda/cnpjs-de-teste`) ao abrir; com o
 backend velho, a rota dá 404, os falsos voltam a ser "CNPJ inválido" e o real
-voltaria a ser uma venda de verdade.
+voltaria a ser uma venda de verdade. Esta entrega não traz migration nem
+variável; se a TSK-1850 (o pré-cadastro do Eliteens, com a migration
+`eliteens/0001` e as variáveis `ELITEENS_*`) ainda não estiver no ar, o deploy
+das duas juntas é o roteiro [Com migration](#com-migration-a-ordem-importa) e o
+da seção dela, acima.
 
 **Depois de publicar:**
 
@@ -698,6 +705,20 @@ voltaria a ser uma venda de verdade.
    enviado" com o payload. A aba *Rede* não mostra chamada ao n8n (a lupa do
    CEP, se usada, chama o `busca-cep`: é consulta, não envio). Um
    `44.444.444/4000-00` continua "CNPJ inválido".
+
+4. O Eliteens, com a empresa `22.222.222/2000-00` (endereço digitado), até o
+   *Finalizar cadastro*, com a aba *Rede* filtrada por `pre-cadastro` e depois
+   por `n8n.sejaap.com.br`: nada nas duas. A tela de teste mostra o payload do
+   n8n e, abaixo, "O pré-cadastro do aluno no Eliteens, que também não saiu".
+   E a rota recusa o pré-cadastro de teste sem gravar (o `<SESSÃO>` é o token
+   da aba, como no `deploy/N8N-VALIDACAO.md`):
+
+   ```bash
+   curl -s -X POST https://lobby.sejaap.com.br/api/venda/eliteens/pre-cadastro \
+     -H 'Authorization: Bearer <SESSÃO>' -H 'Content-Type: application/json' \
+     -d '{"comprovante":null,"pre_cadastro":{"empresa":{"cnpj":"22222222200000"}}}'
+   # {"erro":"CNPJ de teste: o pré-cadastro não vai ao Eliteens."}  (HTTP 422)
+   ```
 
 **Aba aberta antes do deploy:** ela não conhece a lista. Os falsos já são
 "CNPJ inválido" nela; o real passaria como venda de verdade, salvo no Casais
