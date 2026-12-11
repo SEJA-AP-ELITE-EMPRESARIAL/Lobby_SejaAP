@@ -118,6 +118,8 @@ test('o texto de cada tela: "módulo · tela", com a categoria, a etapa e o prod
       { modulo: 'Elite', tela: 'Autorização de negociação · ELITE PRO' }],
     [{ tela: 'success', categoria: 'APN', etapa: 'Resumo' }, { modulo: 'APN', tela: 'Venda enviada' }],
     [{ tela: 'success', categoria: 'Elite', etapa: 'Resumo', produto: 'ELITE PRO' }, { modulo: 'Elite', tela: 'Venda enviada · ELITE PRO' }],
+    // TSK-1846: a venda com CNPJ de teste não foi enviada.
+    [{ tela: 'success', categoria: 'Elite', etapa: 'Resumo', produto: 'ELITE PRO', deTeste: true }, { modulo: 'Elite', tela: 'Venda de teste · ELITE PRO' }],
     // Sem categoria (não deveria acontecer no fluxo): a grade, e não um texto vazio.
     [{ tela: 'flow', categoria: null, etapa: 'Empresa' }, LOBBY],
   ];

@@ -37,6 +37,8 @@ const TRECHOS = [
   entre('/* ===== Sessão do Lobby (TSK-1513) ===== */', '/* ===== fim da sessão do Lobby ===== */', { incluiFim: true }),
   entre('async function autorizaNegociacao', '/* ============================================================================\n * COMPROVANTE DA VENDA'),
   entre('class ComprovanteRecusado extends Error', '// ===== Máscaras ====='),
+  // A lista dos CNPJs de teste (TSK-1846): o `enviaVenda` a lê.
+  entre('/* ===== CNPJs de teste (TSK-1846) =====', '/* ===== fim dos CNPJs de teste ===== */', { incluiFim: true }),
   entre('function extractWebhookError(body)', '// ===== Cobrança Pix da entrada ====='),
 ].join('\n');
 
@@ -46,6 +48,7 @@ const EXPOSTOS = [
   'iniciaSessao', 'encerraSessao', 'derrubaSessao', 'motivoDaQueda', 'apiFetch', 'entraNoLobby',
   'confereSessaoAoAbrir', 'confereSessao', 'enviaVenda', 'pedeComprovante', 'postCadastro',
   'ComprovanteRecusado', 'autorizaNegociacao', 'marcaDoMomento', 'aindaVale', 'criaEnviaEsta',
+  'cnpjsDeTeste', 'guardaCnpjsDeTeste', 'VendaDeTeste',
   'enviaPreCadastroEliteens', 'ELITEENS_PRE_CADASTRO_ROTA', 'ELITEENS_PRE_CADASTRO_ESPERAS_MS',
   'vendaBloqueadaNoN8n',
 ];
@@ -88,12 +91,18 @@ const LOGIN_OK = {
   podePublicarTabela: false, precisaTrocarSenha: false,
 };
 
-function lobby(regra = () => resposta(200, {}), guarda = guardaDeMentira()) {
+// A lista dos CNPJs de teste como a rota a devolve (TSK-1846), já carregada na
+// abertura: o envio não a busca de novo. Os três falsos; o real não aparece em
+// teste (regra de nomes reais), e não faz falta aqui.
+const LISTA_DE_TESTE = { 11111111100000: 'Empresa Teste 1', 22222222200000: 'Empresa Teste 2', 33333333300000: 'Empresa Teste 3' };
+
+function lobby(regra = () => resposta(200, {}), guarda = guardaDeMentira(), { lista = LISTA_DE_TESTE } = {}) {
   const fetch = fetchDeMentira(regra);
   const api = new Function(
     'fetch', 'sessionStorage', 'ERRO_AUTORIZACAO_PADRAO',
     TRECHOS + `\nreturn { ${EXPOSTOS.join(', ')} };`,
   )(fetch, guarda, 'Não foi possível autorizar. Tente de novo.');
+  if (lista) api.guardaCnpjsDeTeste({ cnpjs: lista });
   const quedas = [];
   api.sessaoLobby.aoDerrubar = (motivo, caiu) => quedas.push({ motivo, caiu });
   return { ...api, fetch, guarda, quedas };

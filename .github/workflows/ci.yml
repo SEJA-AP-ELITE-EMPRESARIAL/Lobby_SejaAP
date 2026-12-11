@@ -210,3 +210,13 @@ jobs:
         # entra nos campos com as máscaras e pergunta antes de passar por cima do
         # que já foi digitado.
         run: node --test tests/front/participante.test.mjs
+
+      - name: Venda com CNPJ de teste (não sai para o n8n)
+        # TSK-1846: roda os trechos de JS puro do index.html com um fetch de
+        # mentira. A lista vem do backend e o index.html não a traz; os três
+        # falsos passam no isCNPJ só por ela; a consulta deles preenche "Empresa
+        # Teste N" sem o webhook brasilapi-cnpj; a venda com um CNPJ da lista não
+        # pede o comprovante nem posta no n8n (volta o payload que teria saído),
+        # nos blocos de verdade do Casais e do Eliteens; sem a lista, o envio a
+        # busca, e o 401 dela para a venda.
+        run: node --test tests/front/venda-de-teste.test.mjs

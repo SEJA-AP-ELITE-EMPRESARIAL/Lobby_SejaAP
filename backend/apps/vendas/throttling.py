@@ -13,3 +13,11 @@ from apps.contas.throttling import PorPessoaThrottle
 
 class ComprovanteThrottle(PorPessoaThrottle):
     scope = "comprovante"
+
+
+class CnpjsDeTesteThrottle(PorPessoaThrottle):
+    """A lista dos CNPJs de teste (TSK-1846), por pessoa. Balde próprio: a tela a
+    pede a cada abertura, como o catálogo, e dividir o balde dele faria o 429
+    do catálogo chegar antes (e o da lista deixa a venda de teste sem a lista)."""
+
+    scope = "cnpjs_de_teste"

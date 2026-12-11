@@ -655,6 +655,101 @@ o mesmo `numero_venda`): a coordenação cadastra o segundo aluno à mão.
 
 As duas variáveis podem ficar no `lobby.env`: o código de antes não as lê.
 
+### Venda com CNPJ de teste (TSK-1846)
+
+A venda com um CNPJ da lista de teste (a mesma do Conecta, TSK-1844: três
+falsos, `11.111.111/1000-00`, `22.222.222/2000-00` e `33.333.333/3000-00`, e um
+real, de uma empresa do dono do sistema) **não sai do Lobby**: nenhum webhook de
+envio do n8n é chamado, e a tela mostra "Venda de TESTE: nada foi enviado" com o
+payload que teria saído. O pré-cadastro do Eliteens (TSK-1850), que o backend
+manda ao Eliteens depois da venda, também não: a tela não o pede, a rota o
+recusa (422) sem gravar, e nem o reenvio do cron manda corpo com CNPJ de teste.
+Ver o README, *Venda com CNPJ de teste*. A lista mora em
+`backend/apps/vendas/cnpjs_de_teste.py`; mudou no Conecta, muda lá (e o deploy
+é este mesmo).
+
+**O deploy** é o roteiro [Front + backend](#front--backend): **sem migration**,
+sem variável nova, e **nada no n8n**. Os dois sobem juntos de propósito: a tela
+nova pede a lista ao backend (`GET /api/venda/cnpjs-de-teste`) ao abrir; com o
+backend velho, a rota dá 404, os falsos voltam a ser "CNPJ inválido" e o real
+voltaria a ser uma venda de verdade. Esta entrega não traz migration nem
+variável; se a TSK-1850 (o pré-cadastro do Eliteens, com a migration
+`eliteens/0001` e as variáveis `ELITEENS_*`) ainda não estiver no ar, o deploy
+das duas juntas é o roteiro [Com migration](#com-migration-a-ordem-importa) e o
+da seção dela, acima.
+
+**Depois de publicar:**
+
+1. A rota responde só com sessão:
+
+   ```bash
+   curl -s -o /dev/null -w '%{http_code}\n' https://lobby.sejaap.com.br/api/venda/cnpjs-de-teste
+   # 401
+   ```
+
+2. A validação do n8n recusa a venda de teste (o `<TOKEN>` é o
+   `LOBBY_N8N_TOKEN`, como no `deploy/N8N-VALIDACAO.md`):
+
+   ```bash
+   curl -s -X POST https://lobby.sejaap.com.br/api/venda/validar \
+     -H 'Authorization: Bearer <TOKEN>' -H 'Content-Type: application/json' \
+     -d '{"comprovante":null,"valores":{"fluxo":"elite","cnpj":"11111111100000"}}'
+   # {"valido":false,"motivo":"valores_invalidos","detalhe":"CNPJ de teste: …"}
+   ```
+
+3. No navegador, **recarregue a aba** (a de antes do deploy não tem a lista) e,
+   com o DevTools aberto na aba *Rede* filtrada por `n8n.sejaap.com.br`, faça
+   uma venda Elite com `11.111.111/1000-00` até o *Finalizar cadastro*: a razão
+   social vem "Empresa Teste 1" sem chamar o `brasilapi-cnpj`, um aviso amarelo
+   "Venda de TESTE" acompanha a venda, e o fim é "Venda de TESTE: nada foi
+   enviado" com o payload. A aba *Rede* não mostra chamada ao n8n (a lupa do
+   CEP, se usada, chama o `busca-cep`: é consulta, não envio). Um
+   `44.444.444/4000-00` continua "CNPJ inválido".
+
+4. O Eliteens, com a empresa `22.222.222/2000-00` (endereço digitado), até o
+   *Finalizar cadastro*, com a aba *Rede* filtrada por `pre-cadastro` e depois
+   por `n8n.sejaap.com.br`: nada nas duas. A tela de teste mostra o payload do
+   n8n e, abaixo, "O pré-cadastro do aluno no Eliteens, que também não saiu".
+   E a rota recusa o pré-cadastro de teste sem gravar (o `<SESSÃO>` é o token
+   da aba, como no `deploy/N8N-VALIDACAO.md`):
+
+   ```bash
+   curl -s -X POST https://lobby.sejaap.com.br/api/venda/eliteens/pre-cadastro \
+     -H 'Authorization: Bearer <SESSÃO>' -H 'Content-Type: application/json' \
+     -d '{"comprovante":null,"pre_cadastro":{"empresa":{"cnpj":"22222222200000"}}}'
+   # {"erro":"CNPJ de teste: o pré-cadastro não vai ao Eliteens."}  (HTTP 422)
+   ```
+
+5. Só se a TSK-1850 já estava no ar antes deste deploy: depois da primeira
+   passada do cron, o `reenviar_pre_cadastros_eliteens --listar` (seção dela,
+   acima). Uma linha com o motivo "CNPJ de teste: o pré-cadastro não vai ao
+   Eliteens." é uma venda com o CNPJ real feita antes desta regra. Ela não vai
+   mais ao Eliteens por caminho nenhum: o envio a recusa sem POST. Um `erro` de
+   antes, com outro motivo (um 401, por exemplo), ganha esse motivo na primeira
+   tentativa do `--incluir-erros`, ainda sem POST, e depois fica de fora. Não a
+   reenvie nem cadastre o aluno à mão. O corpo fica na linha, como em todo
+   `erro`. A que a TSK-1850 já **enviou** não aparece no `--listar`, porque o
+   Lobby apaga o corpo no envio: essa se procura no Eliteens.
+
+**Aba aberta antes do deploy:** ela não conhece a lista. Os falsos já são
+"CNPJ inválido" nela; o real passaria como venda de verdade, salvo no Casais
+(o comprovante dele leva o documento, e o servidor recusa com 422). No Eliteens
+PJ, a venda com o real também sai ao n8n, mas o pré-cadastro leva o 422 e a tela
+diz "O cadastro no Eliteens não foi registrado: avise a coordenação.". É a venda
+de teste que escapou pela aba antiga: não cadastre o aluno à mão. Antes de
+testar com o real, recarregue. Com o backend fora do ar, a tela usa a última
+lista que guardou na aba; sem ela, fica sem lista: **sem o aviso amarelo "Venda
+de TESTE" na tela, não finalize** uma venda com o real.
+
+**Caminho de volta:** a imagem anterior do front e do backend (as duas: só o
+front de volta fica sem a recusa na tela; só o backend de volta deixa a tela
+nova sem a lista, e o real volta a sair). Nada no banco para desfazer. Mas, com
+o backend de volta, **não rode o `--incluir-erros` sem olhar o `--listar`**: o
+reenvio de antes desta entrega não conhece a recusa do CNPJ de teste e mandaria
+ao Eliteens as linhas em `erro` com esse motivo. Se houver uma, o comando de
+antes não tem como deixá-la de fora, e o `/django-admin/` não a apaga (é só
+leitura): tente as outras, uma a uma, com `--protocolo`.
+
 ### Redis do Lobby (TSK-1068)
 
 O compose tem um serviço `redis` (container `lobby-redis`): `redis:7-alpine`, com

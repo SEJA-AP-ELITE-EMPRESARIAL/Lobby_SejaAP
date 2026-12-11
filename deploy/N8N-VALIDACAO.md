@@ -41,7 +41,7 @@ Dois detalhes que condicionam a alteração:
 | Campo | Conteúdo |
 |---|---|
 | `comprovante` | `"<uuid>.<hmac>"`, ou `null` se o Lobby não respondeu |
-| `comprovante_valores` | o bloco exato que foi assinado — repasse como veio |
+| `comprovante_valores` | o bloco exato que foi assinado — repasse como veio. Desde a TSK-1846 traz também o `cnpj` do contratante (só dígitos; `null` na PF), que **não** é assinado: serve para o Lobby recusar a venda com CNPJ de teste |
 | `comprovante_erro` | `null`, ou o motivo de não ter comprovante |
 
 ## Passo 0 — credencial (não use `$env`)
@@ -130,7 +130,7 @@ responseBody: ={{ { received: false, motivo: $json.motivo } }}
 | `valores_adulterados` | **O payload não é o que foi assinado** | Bloquear e alertar |
 | `assinatura_invalida` | Comprovante forjado | Bloquear e alertar |
 | `comprovante_desconhecido` | Id que nunca foi emitido | Bloquear e alertar |
-| `valores_invalidos` | Os valores nem têm a forma de uma venda — no Casais de Alta Performance, um valor fora dos dois fixos; no Eliteens, um pagamento que não fecha (vem com `detalhe`) | Bloquear e alertar |
+| `valores_invalidos` | Os valores nem têm a forma de uma venda — no Casais de Alta Performance, um valor fora dos dois fixos; no Eliteens, um pagamento que não fecha; desde a TSK-1846, em qualquer fluxo, um **CNPJ de teste** em qualquer lugar do corpo (vem com `detalhe`) | Bloquear e alertar |
 | `elite_nao_confirmado` | Casais de Alta Performance: o valor do Elite Empresarial numa PJ (conferido na emissão ou, desde a TSK-1640, marcado à mão pelo consultor com o Conecta fora) que o Conecta, reconsultado agora, diz não ser cliente ativo | Bloquear e conferir o cliente no Conecta |
 
 ## Quando `valido` é `true`
@@ -406,3 +406,44 @@ mesmo Switch, e mais isto:
 4. **Venda sem comprovante** (o Lobby fora do ar no envio) segue pela saída 1,
    *Conferir*, como nos outros fluxos: confira o valor e a forma de pagamento
    com o consultor (`enviado_por`) antes de faturar.
+
+## À parte: a venda com CNPJ de teste (TSK-1846)
+
+**Nada muda no n8n.** A venda com um CNPJ da lista de teste do Lobby (a mesma
+do Conecta, TSK-1844; mora em `backend/apps/vendas/cnpjs_de_teste.py`) **não
+sai do navegador**: nenhum dos seis webhooks de envio é chamado, nem o Pix. A
+tela mostra o payload que teria saído, e acabou ali. O pré-cadastro do Eliteens
+(TSK-1850), que vai pelo backend do Lobby e não passa pelo n8n, também não sai
+(o README, *Venda com CNPJ de teste*).
+
+Se uma chegar mesmo assim **com o CNPJ no `comprovante_valores`** (um POST
+montado à mão com ele, ou o Casais de uma aba com a tela de antes do deploy,
+pelo `casais.documento`), a validação a recusa como a qualquer venda que não
+tem a forma de uma venda, **antes de olhar o comprovante** (sem ele, seria o
+`comprovante_ausente`, que a saída 1 deixa passar):
+
+```json
+{ "valido": false, "motivo": "valores_invalidos",
+  "detalhe": "CNPJ de teste: a venda de teste não sai do Lobby e não é processada." }
+```
+
+O Switch já manda o `valores_invalidos` para a saída 2, *Bloquear*. O Lobby
+procura o CNPJ em **todo** o corpo (`comprovante_valores.cnpj`, que a tela manda
+desde esta entrega sem assinar, e o `casais.documento`, que já ia), com ou sem
+máscara. O comprovante, se veio, não é gasto, e nada é gravado.
+
+**O que esta recusa não cobre**, porque o n8n só repassa o `comprovante_valores`
+e não o compara com o topo do payload: o CNPJ de teste só no topo (um POST à
+mão sem ele no bloco, ou Elite, APN, DH, DH - Avaliação e Eliteens de uma aba
+com a tela de antes). Uma regra no n8n que recusasse o CNPJ do topo fecharia
+isso, mas ficou fora desta entrega (que não muda o n8n); ver o README, *Venda
+com CNPJ de teste*.
+
+Para conferir (o mesmo token do passo 2; o CNPJ é um dos falsos da lista):
+
+```bash
+curl -s -X POST https://lobby.sejaap.com.br/api/venda/validar \
+  -H 'Authorization: Bearer <TOKEN>' -H 'Content-Type: application/json' \
+  -d '{"comprovante":null,"valores":{"fluxo":"elite","cnpj":"11111111100000"}}'
+# → {"valido":false,"motivo":"valores_invalidos","detalhe":"CNPJ de teste: …"}
+```

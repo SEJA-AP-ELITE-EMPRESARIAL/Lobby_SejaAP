@@ -65,6 +65,8 @@ from django.conf import settings
 from django.core.cache import cache
 from django.utils.crypto import salted_hmac
 
+from apps.vendas.cnpjs_de_teste import CNPJS_DE_TESTE
+
 from . import conecta
 
 logger = logging.getLogger(__name__)
@@ -120,10 +122,16 @@ def normaliza_cnpj(valor):
 
     Vale o numérico e o alfanumérico da Receita, como no Conecta. A tela do Lobby
     só aceita dígitos hoje; quem chama a API com o outro não é recusado à toa.
+
+    Os CNPJs de teste (TSK-1846, `apps.vendas.cnpjs_de_teste`) passam sem a
+    conta do dígito: três deles são falsos de propósito. Nenhum outro ganha
+    exceção.
     """
     if not isinstance(valor, str):
         return None
     cnpj = re.sub(r"[.\-/\s]", "", valor).upper()
+    if cnpj in CNPJS_DE_TESTE:
+        return cnpj
     if not _CNPJ.match(cnpj) or len(set(cnpj)) == 1:
         return None
     if _digito_do_cnpj(cnpj[:12]) != int(cnpj[12]) or _digito_do_cnpj(cnpj[:13]) != int(cnpj[13]):

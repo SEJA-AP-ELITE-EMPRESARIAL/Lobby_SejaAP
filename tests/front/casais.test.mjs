@@ -266,7 +266,13 @@ test('o que o servidor assina sai do payload', () => {
     cronograma: [],
     protocolo: 'CAP-261125112345',
     casais: { tipo_pessoa: 'PJ', documento: '22.122.190/0001-52', tabela: 'cheio', elite_conferido_no_conecta: true },
+    // Não assinado: para o servidor recusar a venda de teste (TSK-1846).
+    cnpj: '22122190000152',
   });
+  // Na PF não há CNPJ.
+  const doPf = lobby.valoresDoCasais(lobby.payloadDoCasais(pf(), 'CAP-261125112345'), 'produtos', 'casais-alta-performance');
+  assert.equal(doPf.cnpj, null);
+  assert.equal(doPf.casais.documento, '');
 });
 
 test('o número do contrato é o protocolo CAP-AAMMDDPRRRRR, e fica o mesmo até a forma mudar', () => {

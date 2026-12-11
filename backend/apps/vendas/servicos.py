@@ -26,6 +26,7 @@ from apps.dh_avaliacao.models import DA_MODALIDADE, QUANTIDADE_MAX, VALOR_UNITAR
 from apps.dh_avaliacao.servicos import em_vigor as valores_da_avaliacao
 from apps.eliteens.regras import problema_do_pagamento as problema_do_pagamento_eliteens
 
+from .cnpjs_de_teste import RECUSA_DO_COMPROVANTE, cnpj_de_teste_em
 from .models import VALIDADE_MINUTOS, ComprovanteVenda, hash_dos_valores
 
 # Um centavo de folga: o front calcula em ponto flutuante e o servidor em
@@ -518,7 +519,15 @@ def emitir(dados: dict, *, usuario=None, ip=None, vendedor=None) -> ComprovanteV
 
     `vendedor` é quem está logado vendendo. Só o Casais de Alta Performance o
     usa: é o balde dele que paga a pergunta ao Conecta (`apps.casais.servicos`).
+
+    A venda com um CNPJ de teste (TSK-1846) é recusada antes de tudo, sem gravar
+    nada e sem perguntar ao Conecta: a tela de hoje nem pede o comprovante dela
+    (`apps.vendas.cnpjs_de_teste`). O CNPJ é procurado em todo o corpo (`cnpj`,
+    desde esta entrega, e o `casais.documento`), que não entra no hash; de uma
+    aba com a tela de antes, só o Casais o traz.
     """
+    if cnpj_de_teste_em(dados):
+        raise VendaRecusada(RECUSA_DO_COMPROVANTE)
     valores = _valores_normalizados(dados)
 
     if valores["fluxo"] not in dict(ComprovanteVenda.Fluxo.choices):

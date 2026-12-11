@@ -394,6 +394,9 @@ REST_FRAMEWORK = {
         # Valores das modalidades do DH - Avaliação (TSK-1056): o lobby os
         # reconsulta no ritmo dos departamentos.
         "dh_avaliacao_publico": os.environ.get("LOBBY_RATE_DH_AVALIACAO", "600/hour"),
+        # A lista dos CNPJs de teste (TSK-1846), por pessoa: uma por abertura do
+        # lobby, e de novo no envio se não veio. Uma constante, sem banco.
+        "cnpjs_de_teste": "600/hour",
         # O sinal de presença da tela (TSK-1520), por pessoa: 1 por minuto por
         # aba, mais 1 por troca de tela e 1 por volta à aba. O 429 é engolido
         # pela tela; o próximo minuto manda de novo.

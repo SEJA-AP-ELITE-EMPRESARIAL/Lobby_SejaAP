@@ -17,6 +17,8 @@ chave trocada que deu 401, por exemplo): os `erro` de configuração ganham uma
 tentativa cada. Os de DADO (400, 413) ficam de fora: a coordenação os cadastra
 à mão. Não vai no cron. `--protocolo` escolhe as linhas pelo número (qualquer
 uma ainda não enviada, inclusive um 400 que o Eliteens passou a aceitar).
+A de CNPJ de teste (TSK-1846) não sai por nenhum deles: o envio a recusa sem
+POST, e a recusa conta como tentativa na saída.
 
 Sem `ELITEENS_URL` ou `ELITEENS_INTEGRACAO_CHAVE` no ambiente, não tenta nada,
 avisa e sai com 0: o pendente espera a configuração.
@@ -52,7 +54,7 @@ class Command(BaseCommand):
             action="append",
             dest="protocolos",
             metavar="ELT-…",
-            help="Só esta venda (repita para mais de uma), mesmo com erro de dado.",
+            help="Só esta venda (repita para mais de uma), mesmo com erro de dado; a de CNPJ de teste nunca sai.",
         )
         parser.add_argument(
             "--teto",

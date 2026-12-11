@@ -571,6 +571,8 @@ test('contratante PF: o POST é o JSON combinado com o n8n, o /api/venda/validar
     fluxo: 'eliteens', categoria_id: 'produtos', produto_id: 'eliteens', negociado: false,
     valor_total: 6564, valor_mensal: null, entrada: 6564, cronograma: [], protocolo: contrato,
     eliteens: { modalidade: 'parcelada', forma: 'boleto', qtd_parcelas: 12, valor_parcela: 547 },
+    // Não assinado (TSK-1846): o CNPJ do contratante, null na PF.
+    cnpj: null,
   });
 
   // O n8n confere: o pagamento adulterado (12× de 547 virou 12× de 470, total
@@ -920,6 +922,8 @@ test('contratante PJ: o CNPJ validado, o responsável pedido, o POST da empresa 
     fluxo: 'eliteens', categoria_id: 'produtos', produto_id: 'eliteens', negociado: false,
     valor_total: 6564, valor_mensal: null, entrada: 6564, cronograma: [], protocolo: contrato,
     eliteens: { modalidade: 'parcelada', forma: 'boleto', qtd_parcelas: 12, valor_parcela: 547 },
+    // Não assinado (TSK-1846): o CNPJ do contratante, só para recusar o de teste.
+    cnpj: CNPJ.replace(/\D/g, ''),
   });
   expect(await validar(request, venda)).toEqual(expect.objectContaining({
     valido: true, fluxo: 'eliteens', protocolo: contrato, valor_total: '6564.00',

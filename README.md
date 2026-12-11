@@ -643,6 +643,65 @@ index.html ──POST /api/eventos/participante/confirmacao {consulta, confirmad
   (`tests/e2e/rodar-e2e.sh participante.spec.mjs`) lê o QR com a câmera falsa do
   Chromium, a 390 px, e digita o código a 1366 px.
 
+### Venda com CNPJ de teste: não sai do Lobby (TSK-1846)
+
+Pedido do dono: vender pelo Lobby para testar os fluxos **sem gerar
+contrato, sem cadastrar no Omie e no Conecta, sem entrar nas métricas e sem mexer
+no n8n**. Quem faz tudo isso é o n8n, e quem posta no n8n é o navegador do Lobby:
+a barreira que não toca no n8n é o Lobby não postar.
+
+A lista é a mesma do Conecta (TSK-1844), só com dígitos: três **falsos**,
+`11.111.111/1000-00` ("Empresa Teste 1"), `22.222.222/2000-00` ("Empresa Teste
+2") e `33.333.333/3000-00` ("Empresa Teste 3"), e **um real**, de uma empresa do
+dono do sistema. Mora num lugar só, `backend/apps/vendas/cnpjs_de_teste.py`
+(mudou no Conecta, muda lá), e a tela a recebe do backend
+(`GET /api/venda/cnpjs-de-teste`, com a sessão), ao abrir o lobby — o
+`index.html` não a traz.
+
+| Onde | O que acontece com um CNPJ da lista |
+|---|---|
+| Validação (tela e `normaliza_cnpj` do Casais) | Os três falsos passam **só por estarem na lista** (o dígito não fecha, de propósito). Qualquer outro CNPJ inválido segue recusado. |
+| Consulta do CNPJ (`fetchCnpj`) | O falso **não chama** o webhook `brasilapi-cnpj`: a razão social vem "Empresa Teste N", e o endereço fica vazio, para digitar. O real segue a consulta normal. |
+| Durante a venda | Um aviso amarelo, "Venda de TESTE", no alto de todos os passos, enquanto o CNPJ digitado for da lista (na PJ; na PF, que não manda o CNPJ, não aparece). |
+| Finalizar (`enviaVenda`, o fim comum dos seis envios) | **Nada sai**: nem o POST ao webhook, nem o pedido do comprovante (nada é gravado, e as métricas, que contam os comprovantes, não veem a venda). A tela mostra **"Venda de TESTE: nada foi enviado"** e o payload que teria saído, com o `comprovante: null` e o `comprovante_erro: "venda_de_teste"`. Vale para Elite, APN, DH, DH - Avaliação, Casais e Eliteens. |
+| Pré-cadastro do Eliteens (TSK-1850), que o **servidor** manda ao Eliteens depois da venda | **Nada sai, nada é gravado.** O *Finalizar* do Eliteens nem chama a rota na venda de teste, e a tela de teste mostra o pré-cadastro que teria ido (`{comprovante: null, pre_cadastro}`). Se chegar mesmo assim (uma aba antiga, um POST à mão), a rota `POST /api/venda/eliteens/pre-cadastro` responde **422** antes de olhar o comprovante, sem gravar e sem POST ao Eliteens. E o envio (`apps/eliteens/cliente.enviar`, por onde passam a rota e o reenvio do cron) não manda corpo com CNPJ de teste: a linha gravada antes desta regra vira `erro`, com o motivo "CNPJ de teste: …", e nem o `--incluir-erros` nem o `--protocolo` a mandam. Na PF do Eliteens (vendida por CPF) não há CNPJ: o pré-cadastro sai como sempre. |
+| Pix da entrada (desligado hoje) | Não é gerado. |
+| Comprovante (`POST /api/venda/comprovante`) | **422**, sem gravar nada e sem perguntar ao Conecta, quando o CNPJ vem no corpo (a tela de hoje nem pede; de uma aba com a tela de antes, só o Casais o traz, no `documento`). |
+| Validação do n8n (`/api/venda/validar`) | Quando o CNPJ vem no `comprovante_valores` (o único bloco que o n8n repassa): `{"valido": false, "motivo": "valores_invalidos", "detalhe": "CNPJ de teste: …"}`, antes de olhar o comprovante (sem ele, seria o `comprovante_ausente`, que o n8n manda conferir e deixa passar). O n8n já bloqueia esse motivo: nada muda lá. |
+| "Cliente ativo?" do Casais (`/api/casais/elite`) | **Igual**: a pergunta sai, e o Conecta responde pelo status do cadastro de teste. Gasta o teto de perguntas da pessoa (`LOBBY_CASAIS_CONSULTAS_POR_HORA`), como qualquer CNPJ. |
+
+Para o servidor ver o CNPJ na validação do n8n, que só recebe o
+`comprovante_valores`, o bloco leva desde esta entrega o **`cnpj`** do
+contratante (só dígitos; `null` na PF), nos seis fluxos. Ele **não é assinado**:
+o servidor o ignora no hash (um comprovante de antes do deploy vale depois dele)
+e procura um CNPJ da lista em todo o corpo, inclusive no `casais.documento`.
+
+**Onde a barreira é só a tela.** O servidor só vê o CNPJ que vem no
+`comprovante_valores`. Não pega: (1) uma aba aberta **antes do deploy**, em
+Elite, APN, DH, DH - Avaliação e Eliteens (o bloco dela não tem o `cnpj`; os
+falsos já são "CNPJ inválido" nela, mas o real sairia como venda de verdade); (2)
+um POST montado à mão no webhook com o CNPJ só no topo do payload; (3) a tela
+nova **sem lista nenhuma**: o backend fora ao abrir e ao finalizar (a busca tem
+prazo de 10 s, e estourado conta como fora, para não prender a abertura) **e**
+sem a reserva da aba. A tela guarda no `sessionStorage` da aba a última lista
+que a rota deu e a usa quando a rota não responde, então a aba recarregada com
+o backend fora segue reconhecendo a lista. Cada *Finalizar* pergunta à rota de
+novo, e a resposta dela é que decide (sem resposta, vale a lista que a aba já
+tinha): o CNPJ que saiu da lista no servidor não fica preso como teste até
+recarregar a página. Sem as duas, os falsos viram "CNPJ
+inválido", e o real sai sem comprovante, pelo *Conferir* do n8n.
+Fechar (1) e (2) pediria o n8n comparar o CNPJ do topo com o do bloco. Na
+prática: **teste com o real só numa aba recarregada depois do deploy e com o
+aviso amarelo "Venda de TESTE" na tela**; sem o aviso, não finalize.
+
+Consequência: a venda de teste não cria o cliente no Conecta (quem cria é o
+n8n). E o que fica de fora, de propósito: o produto vendido por
+CPF, e a busca do CEP (a lupa ao lado do CEP chama o webhook `busca-cep` do n8n,
+que só consulta; na venda de teste, digite o endereço). O e2e
+(`tests/e2e/rodar-e2e.sh venda-de-teste.spec.mjs`) faz Elite, APN, Casais, DH,
+DH - Avaliação e Eliteens PJ com o n8n bloqueado no navegador; no Eliteens, o
+Eliteens falso confere que nenhum pré-cadastro chegou.
+
 ### Administração pelo Conecta (TSK-1059)
 
 A tela de administração do Lobby passa a morar no Conecta (Admin Lobby, TSK-1060).
@@ -747,6 +806,7 @@ pré-contrato (constantes no topo do `<script>` em `index.html`):
 
 - **CNPJ** — `POST https://n8n.sejaap.com.br/webhook/brasilapi-cnpj` → `{ cnpj, cnpj_formatado }`
 - **CEP** — `POST https://n8n.sejaap.com.br/webhook/busca-cep` → `{ cep, cep_formatado }`
+- **Venda com CNPJ de teste** (TSK-1846): nenhum dos envios abaixo sai, nem o Pix; a consulta do CNPJ falso não chama o `brasilapi-cnpj`. Ver *Venda com CNPJ de teste*, acima.
 - **Todos os seis envios** (Cadastro, APN, DH, DH - Avaliação, Casais de Alta Performance e Eliteens) levam, desde a TSK-1513, o campo novo **`enviado_por: {nome, email}`** — quem estava logado, da sessão conferida pelo backend. Nenhum campo de antes saiu, inclusive `autorizado_por` e os três do comprovante. É montado no navegador como o resto do payload, e o n8n não o confere (limitação aceita). O token da sessão nunca vai aos webhooks.
 - **Cadastro** — `POST https://n8n.sejaap.com.br/webhook/onboarding-cliente-elite` → payload com `protocolo`, `departamento`, `empresa`, `representante`, `produto`, `pagamento`, `destino`, `aceites`, `metadata` (e `enviado_por`). Erros de negócio voltam em `faultstring`.
 - **Venda APN** — `POST https://n8n.sejaap.com.br/webhook/lobby-apn` → payload próprio (sem cronograma nem destino), com o mesmo bloco `departamento` e, desde a TSK-877, a `categoria_financeira`.
@@ -791,7 +851,8 @@ pré-contrato (constantes no topo do `<script>` em `index.html`):
                              "negociado": false, "valor_total": 35000, "valor_mensal": null, "entrada": 35000,
                              "cronograma": [], "protocolo": "CAP-261125112345",
                              "casais": { "tipo_pessoa": "PJ", "documento": "22.122.190/0001-52",
-                                         "tabela": "elite", "elite_conferido_no_conecta": true } },
+                                         "tabela": "elite", "elite_conferido_no_conecta": true },
+                             "cnpj": "22122190000152" },
     "comprovante_erro": null,
     "enviado_por": { "nome": "…", "email": "…" }
   }
@@ -805,7 +866,7 @@ pré-contrato (constantes no topo do `<script>` em `index.html`):
   - `elite_conferido_no_conecta`: `true` quando o Conecta respondeu sobre o CNPJ (sim ou não). Lido junto da `tabela`: PJ `elite` + `true` = o Conecta confirmou o cliente ativo; PJ `cheio` + `true` = o Conecta disse que não é; PJ `elite` + `false` = o Conecta não respondeu e o consultor marcou a caixa (desde a TSK-1640); PJ `cheio` + `false` = o Conecta não respondeu e a caixa ficou desmarcada (ou nem apareceu: o teto do consultor, a integração errada, o Lobby fora do ar); PF é sempre `false` (o consultor decidiu; `tabela` diz o quê).
   - `elite_decidido_por` (TSK-1640, a única chave nova; nenhuma saiu): quem decidiu entre o cheio e o Elite — `"conecta"` (PJ, ele respondeu), `"consultor"` (PF) ou `"consultor_sem_conecta"` (PJ sem a resposta do Conecta). Sai do `tipo_pessoa` e do `elite_conferido_no_conecta`, e por isso não entra no `comprovante_valores` (o que é assinado não mudou: comprovante de antes do deploy vale depois dele); o `/api/venda/validar` o devolve ao lado do bloco `casais`, que segue igual ao assinado. Por ser derivado, `consultor_sem_conecta` com `tabela: "cheio"` também cobre o cheio que ninguém escolheu (a caixa nem apareceu: o teto do consultor, a integração errada, o Lobby fora do ar); com `tabela: "elite"`, foi sempre o consultor que marcou.
   - `pagamento`: `forma` (`pix`, `cartao` ou `boleto`), `parcelas` (inteiro; > 1 só no cartão, até 12), `data` (`AAAA-MM-DD`, vencimento da 1ª parcela).
-  - Documento, CPFs, telefone e CEP vão **mascarados**, como nos outros fluxos. A mais, as três chaves do comprovante e o `enviado_por`. No `comprovante_valores.casais`, o `documento` é o CNPJ na PJ e vazio na PF (o CPF não decide o valor, e o Lobby não o guarda).
+  - Documento, CPFs, telefone e CEP vão **mascarados**, como nos outros fluxos. A mais, as três chaves do comprovante e o `enviado_por`. No `comprovante_valores.casais`, o `documento` é o CNPJ na PJ e vazio na PF (o CPF não decide o valor, e o Lobby não o guarda). O `comprovante_valores.cnpj` (TSK-1846, como nos seis fluxos) são os dígitos do CNPJ na PJ e `null` na PF, e não é assinado.
   - **Quem construir o fluxo no n8n:** valide pelo `/api/venda/validar`, que no Casais devolve o que foi assinado (`valor_total` e o bloco `casais`) e, ao lado, o `elite_decidido_por`. O valor vem de lá, e o contratante do topo **tem de** bater com ele — `contratante.tipo_pessoa` com `casais.tipo_pessoa` e, na PJ, os dígitos de `contratante.documento` com `casais.documento` —, senão **bloqueie**: um comprovante legítimo da PF a R$ 35.000 não pode virar a venda de uma PJ. Ver [`deploy/N8N-VALIDACAO.md`](deploy/N8N-VALIDACAO.md).
 - **Venda Eliteens** — `POST https://n8n.sejaap.com.br/webhook/onboarding-cliente-eliteens` (`ELITEENS_SEND_WEBHOOK_URL`, TSK-1840; ligado na TSK-1850, com a preflight conferida em 10/12/2026: 204, a origem do lobby, POST e o `content-type`). Vazia, o *Finalizar* fica desabilitado no Resumo com o aviso "Envio do Eliteens ainda não configurado.", como nos outros fluxos. O payload é o JSON combinado com o n8n — não renomeie nem tire chave (montado em `payloadDoEliteens`, no `index.html`; o teste `tests/front/eliteens.test.mjs` o confere chave a chave, e o e2e confere o POST):
 
@@ -856,7 +917,8 @@ pré-contrato (constantes no topo do `<script>` em `index.html`):
                              "negociado": false, "valor_total": 6564, "valor_mensal": null, "entrada": 6564,
                              "cronograma": [], "protocolo": "ELT-261210312345",
                              "eliteens": { "modalidade": "parcelada", "forma": "boleto",
-                                           "qtd_parcelas": 12, "valor_parcela": 547 } },
+                                           "qtd_parcelas": 12, "valor_parcela": 547 },
+                             "cnpj": null },
     "comprovante_erro": null,
     "enviado_por": { "nome": "…", "email": "…" }
   }
@@ -896,7 +958,7 @@ pré-contrato (constantes no topo do `<script>` em `index.html`):
   - `turma`: `codigo` é automático, `ELT-AAAA-MM`, com o ano e o mês da data da venda no fuso de Brasília (TSK-1848; antes era digitado), e `data_inicio` (`AAAA-MM-DD`). A origem e a modalidade do aluno, escolhidas na mesma etapa, **não vão ao n8n**: são do pré-cadastro do Eliteens.
   - `pagamento`: `modalidade` `a_vista` ou `parcelada`; `forma` `pix`, `boleto` ou `cartao` (o Pix é só à vista; o boleto, à vista ou de 2 a 12; o cartão, de 1 a 12, e o 1× é `a_vista`). `qtd_parcelas` é 1 à vista, e aí `valor_parcela` é o próprio `valor_total`. Parcelado, `valor_parcela` é o total ÷ parcelas no centavo: quando a divisão não é exata, `valor_parcela × qtd_parcelas` difere do total em centavos (R$ 1.000,00 em 3× = 3 de R$ 333,33) — o JSON combinado não tem onde pôr a diferença, e quem fatura decide em qual parcela ela fica. `dia_vencimento` é o dia escolhido (1 a 28) no parcelado e o dia do `primeiro_vencimento` à vista. Valores em número (reais, com centavos), datas em `AAAA-MM-DD`.
   - `autorizacao_instagram`: `true` só com a caixa marcada (abre desmarcada).
-  - **CPF, CNPJ, telefone e CEP vão só com os dígitos** (o JSON combinado pede assim; no Casais e no DH - Avaliação eles vão mascarados). A mais, as três chaves do comprovante e o `enviado_por`. O `comprovante_valores` é o mesmo na PF e na PJ: o contratante não é assinado.
+  - **CPF, CNPJ, telefone e CEP vão só com os dígitos** (o JSON combinado pede assim; no Casais e no DH - Avaliação eles vão mascarados). A mais, as três chaves do comprovante e o `enviado_por`. O `comprovante_valores` é o mesmo na PF e na PJ (o contratante não é assinado), salvo o `cnpj` (TSK-1846, não assinado): `null` na PF, os dígitos do CNPJ na PJ.
   - **Quem construir o fluxo no n8n:** valide pelo `/api/venda/validar`. No Eliteens o `valido: true` devolve o que foi assinado — `valor_total` (texto, `"6564.00"`) e o bloco `eliteens` (`modalidade`, `forma`, `qtd_parcelas`, `valor_parcela` em texto) —, e o `pagamento` do topo **tem de** bater com ele, senão **bloqueie**: o topo é montado no navegador. Ver [`deploy/N8N-VALIDACAO.md`](deploy/N8N-VALIDACAO.md).
   - O pré-cadastro do aluno no Eliteens **não** passa pelo n8n: é o backend do Lobby que o manda, depois (abaixo).
 - **Pré-cadastro no Eliteens** (TSK-1850, decisão do dono de 10/12/2026) — o participante da venda entra no Eliteens como pré-cadastro **pendente**, e a coordenação o aprova lá. Vai **pelo servidor**, por dois motivos: a chave entre os apps não pode ir ao navegador, e o Eliteens guarda dado de menor.
@@ -936,6 +998,7 @@ pré-contrato (constantes no topo do `<script>` em `index.html`):
 
   - **Reenvio:** `python manage.py reenviar_pre_cadastros_eliteens` manda de novo os `pendente_envio` (o mesmo corpo gravado), até o teto de tentativas (`--teto`, padrão 48: um dia com o cron a cada 30 minutos); no teto, vira `erro`. `--incluir-erros` dá uma tentativa a cada `erro` de configuração (depois de corrigir a chave de um 401, por exemplo; os de dado, 400 e 413, ficam de fora, porque a coordenação os cadastra à mão), `--protocolo ELT-…` escolhe linhas pelo número (qualquer uma não enviada), e `--listar` só mostra os pendentes e os com erro. A linha do cron e como ver os pendentes estão no RUNBOOK, *Eliteens*. O Eliteens não duplica o mesmo `numero_venda`: reenviar é seguro.
   - **A tela:** a venda é "Venda enviada!" em qualquer caso. Se o pré-cadastro não chegou, uma linha discreta: **"O cadastro no Eliteens será reenviado."** quando o Lobby gravou e ficou `pendente_envio` (o Eliteens fora ou lento; o reenvio cuida); **"O Eliteens recusou o cadastro: avise a coordenação."** quando ficou `erro` (ninguém reenvia sozinho); e **"O cadastro no Eliteens não foi registrado: avise a coordenação."** quando nem o Lobby gravou (o backend sem responder depois de três tentativas, venda sem comprovante, sessão que caiu, o 409): aí ninguém reenvia. O 401 desta chamada não derruba a sessão (ela não passa pelo `apiFetch`, como o sinal de presença). Enquanto o pré-cadastro vai (segundos), o botão é "Registrando no Eliteens…" e o *Novo cadastro* espera: trocar de atendimento descartaria a resposta, e com ela o aviso. A venda que o n8n **bloqueou** (`received: false`, o ramo *Bloquear* do [`N8N-VALIDACAO`](deploy/N8N-VALIDACAO.md)) não manda o pré-cadastro, e a linha é **"A venda ficou para conferência, e o cadastro no Eliteens não foi feito: avise a coordenação."**
+  - **Venda com CNPJ de teste** (TSK-1846): o pré-cadastro com um CNPJ da lista não é gravado nem enviado, nem pelo cron (ver *Venda com CNPJ de teste*, acima). A rota responde 422.
   - **Dado de menor:** nada do corpo vai ao log (só o protocolo, a situação e o motivo), o `/django-admin/` mostra a linha sem o corpo, e o corpo é apagado da linha quando o Eliteens o recebe: só os pendentes e os com erro o guardam.
 - **Formulário DH** — `POST https://n8n.sejaap.com.br/webhook/lobby-dh` → payload do Recrutamento e Seleção: `contratante` (empresa, representante, endereço, e-mail) e `quadro_comercial`, uma entrada por vaga (`cargo`, `quantidade`, `salario_referencia`, `adiantamento`, `adiantamento_calculado`, `adiantamento_negociado`, `data_pagamento`, `tipo_pagamento`), mais `totais` (com `percentual_adiantamento`), `autorizado_por` e o `comprovante`. O adiantamento é **50% do salário de referência**, calculado pelo formulário e travado — só a autorização de um gerente/diretoria (Conecta ID) libera a edição, e ela vale só para aquela venda.
   - `protocolo` — código da venda gerado no cliente e exibido como **Protocolo** na tela de sucesso. Formato `SSS-YYMMDDPRRRRR`: `SSS` = sigla de 3 letras do produto (`PRO`/`GES`/`EVO`…), `YYMMDD` = data da venda, `P` = dígito da forma de pagamento da entrada (Pix=0, cartão crédito=1, cartão débito=2, boleto=3, permuta=4, link=5, recorrência=6), `RRRRR` = 5 dígitos aleatórios. Ex.: `PRO-260701005821`.
@@ -966,6 +1029,10 @@ n8n ──POST /api/venda/validar──► Lobby     (confere a assinatura, conf
 
 Fecha três coisas: **forjar** (precisa da chave), **reusar** (nonce de uso único) e
 **adulterar** (a assinatura cobre o hash dos valores). Validade de 15 minutos.
+
+O `cnpj` do `comprovante_valores` (TSK-1846) vai junto e **não** é assinado: é só
+para o servidor recusar a venda com CNPJ de teste, no comprovante e na validação
+(ver *Venda com CNPJ de teste*).
 
 Desde a TSK-1513 a rota pede a **sessão de quem vende** (`Authorization`). O token
 de **quem autorizou** a negociação vai noutro cabeçalho, `X-Lobby-Autorizacao`, e
