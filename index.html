@@ -718,9 +718,10 @@ function criaEnviaEsta(atendimento, vendaNoAr) {
 // (o `antesDoPost` do `enviaVenda`): o Finalizar do Eliteens a pede ao backend
 // do Lobby com o comprovante desta venda (o que acabou de sair e vai ao n8n), e
 // recebe `{ficha_url, ficha_expira_em}`, que vão no `participante` do payload.
-// O mesmo protocolo devolve sempre o mesmo link: o Finalizar repetido (o n8n
-// fora, a rede) não troca o link que talvez já tenha ido. O navegador nunca
-// fala com o Eliteens: o link é do Eliteens, mas quem o monta é o backend.
+// O mesmo protocolo, do mesmo atendimento (`eltAtendimento`), devolve sempre o
+// mesmo link: o Finalizar repetido (o n8n fora, a rede) não troca o link que
+// talvez já tenha ido. O navegador nunca fala com o Eliteens: o link é do
+// Eliteens, mas quem o monta é o backend.
 //
 // Sem a reserva, a venda NÃO vai ao n8n (o contrato sairia sem o link, e a
 // família sem a ficha): lança `FichaNaoReservada`, com o que fazer na frase
@@ -739,7 +740,7 @@ class FichaNaoReservada extends Error {
     this.outraVenda = outraVenda;
   }
 }
-async function reservaFichaEliteens(protocolo, comprovante) {
+async function reservaFichaEliteens(protocolo, comprovante, atendimento) {
   if (!comprovante) throw new FichaNaoReservada(MSG_FICHA_SEM_RESPOSTA);
   const controle = typeof AbortController === 'function' ? new AbortController() : null;
   const prazo = controle ? setTimeout(() => controle.abort(), ELITEENS_FICHA_TEMPO_MAXIMO_MS) : null;
@@ -749,7 +750,7 @@ async function reservaFichaEliteens(protocolo, comprovante) {
     r = await apiFetch(ELITEENS_FICHA_ROTA, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ comprovante, numero_venda: protocolo }),
+      body: JSON.stringify({ comprovante, numero_venda: protocolo, atendimento }),
       cache: 'no-store',
       ...(controle ? { signal: controle.signal } : {}),
     });
@@ -2296,8 +2297,22 @@ function codigoDaTurmaEliteens(data) {
 // endereço do contratante não está aqui: são os campos do Elite, do DH e do
 // Casais (cep, endereco, numero…), com a mesma busca do CEP; nem o CNPJ e a
 // razão social da empresa (`cnpj`, `razaoSocial`), pelo mesmo motivo.
+// O id do atendimento (TSK-1866): sorteado a cada venda nova (o estado em
+// branco do `restart`), o mesmo nos Finalizar repetidos. Vai na reserva do
+// link da ficha: o backend só devolve o mesmo link ao mesmo atendimento, e outra
+// venda que sorteie o mesmo número do contrato (até da mesma pessoa) recebe 409
+// em vez do link de outra família. Não é segredo: só separa os atendimentos.
+function idDoAtendimentoEliteens() {
+  const bytes = new Uint8Array(16);
+  const cripto = typeof globalThis !== 'undefined' ? globalThis.crypto : null;
+  if (cripto && typeof cripto.getRandomValues === 'function') cripto.getRandomValues(bytes);
+  else for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 function vendaEliteensEmBranco() {
   return {
+    eltAtendimento: idDoAtendimentoEliteens(),
     // Empresa ou pessoa física: abre na empresa, como o Casais. O e-mail e o
     // telefone do contratante valem para os dois tipos; nome, nacionalidade,
     // estado civil, profissão, RG e CPF, só para a pessoa física.
@@ -5151,7 +5166,7 @@ function App({ motivoAoAbrir }) {
       const preCadastro = preCadastroDoEliteens(s, protocolo, agora);
       // O link da ficha, reservado com o comprovante que vai ao n8n.
       const reservaAFicha = async (p) => {
-        const ficha = await reservaFichaEliteens(protocolo, p.comprovante);
+        const ficha = await reservaFichaEliteens(protocolo, p.comprovante, s.eltAtendimento);
         p.participante.ficha_url = ficha.ficha_url;
         p.participante.ficha_expira_em = ficha.ficha_expira_em;
       };

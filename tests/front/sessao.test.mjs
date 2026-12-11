@@ -763,9 +763,11 @@ const payloadEliteens = () => ({
   participante: { nome: 'Caio Fagundes Albuquerque', ficha_url: null, ficha_expira_em: null, autorizacao_instagram: false },
   autorizacao_instagram: false,
 });
+// O id do atendimento da tela (`eltAtendimento`, de `idDoAtendimentoEliteens`).
+const ATENDIMENTO_ELT = '0f1e2d3c4b5a69788796a5b4c3d2e1f0';
 // O `reservaAFicha` do Finalizar do Eliteens (`finalizeEliteens`).
 const reservaAFicha = (l) => async (p) => {
-  const ficha = await l.reservaFichaEliteens(PROTOCOLO_ELT, p.comprovante);
+  const ficha = await l.reservaFichaEliteens(PROTOCOLO_ELT, p.comprovante, ATENDIMENTO_ELT);
   p.participante.ficha_url = ficha.ficha_url;
   p.participante.ficha_expira_em = ficha.ficha_expira_em;
 };
@@ -787,8 +789,8 @@ test('a reserva do link da ficha vai antes do n8n, com a sessão e o comprovante
   assert.equal(reserva.init.method, 'POST');
   assert.equal(reserva.headers.Authorization, `Bearer ${LOGIN_OK.token}`);
   assert.equal(reserva.headers['Content-Type'], 'application/json');
-  // O comprovante desta venda (o mesmo que vai ao n8n) e o número dela.
-  assert.deepEqual(reserva.corpo, { comprovante: 'id.assinatura', numero_venda: PROTOCOLO_ELT });
+  // O comprovante desta venda (o mesmo que vai ao n8n), o número dela e o atendimento da tela.
+  assert.deepEqual(reserva.corpo, { comprovante: 'id.assinatura', numero_venda: PROTOCOLO_ELT, atendimento: ATENDIMENTO_ELT });
   const [envio] = l.fetch.para('n8n.sejaap.com.br');
   assert.deepEqual(envio.corpo.participante, {
     nome: 'Caio Fagundes Albuquerque', ficha_url: FICHA.ficha_url, ficha_expira_em: FICHA.ficha_expira_em, autorizacao_instagram: false,
@@ -898,6 +900,12 @@ test('a venda de teste (TSK-1846) não pede a reserva: nada sai', async () => {
   assert.ok(teste instanceof l.VendaDeTeste);
   assert.equal(chamou, false);
   assert.deepEqual(l.fetch.chamadas.map((c) => c.url).filter((u) => u !== '/api/venda/cnpjs-de-teste'), []);
+});
+
+test('o Finalizar do Eliteens manda na reserva o id do atendimento, que cada venda nova sorteia de novo', () => {
+  // O sorteio e o formato estão no tests/front/eliteens.test.mjs.
+  assert.match(html, /reservaFichaEliteens\(protocolo, p\.comprovante, s\.eltAtendimento\)/);
+  assert.match(html, /const restart = [\s\S]{0,4000}\.\.\.vendaEliteensEmBranco\(\),/);
 });
 
 test('o mesmo gancho não existe nos outros fluxos: só o Eliteens passa o `antesDoPost`', () => {

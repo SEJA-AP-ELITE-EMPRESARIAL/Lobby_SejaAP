@@ -695,8 +695,10 @@ Eliteens".
   equipe técnica." — e a venda não sai. A chave não é preciso para o link, só
   para o pré-cadastro, como antes.
 
-**O deploy** exige migration (`eliteens/0002`: só acrescenta três colunas
-vazias e a situação `reservado`; as linhas da TSK-1850 ficam como estão) e
+**O deploy** exige migration (`eliteens/0002`: só acrescenta cinco colunas
+vazias — o token, a validade, quem reservou, o atendimento da tela e os
+comprovantes das tentativas — e a situação `reservado`; as linhas da TSK-1850
+ficam como estão) e
 **nenhuma variável obrigatória nova**:
 
 | Variável | Valor |
@@ -736,7 +738,8 @@ dias, sem a venda confirmada, apagada(s)."). Uma `reservado` de uma venda que
 o n8n **aceitou** (a confirmação não chegou: o Lobby fora na hora) é um contrato
 com um link que o Eliteens não conhece: a tela mostrou "não foi registrado:
 avise a coordenação", e a coordenação cadastra o aluno à mão. O `--listar` a
-marca pelo comprovante, que o n8n validou:
+marca pelos comprovantes da reserva (de qualquer tentativa), quando o n8n
+validou um deles:
 
 ```text
 ELT-261210312345  reservado  0 tentativa(s)  criado em 10/12/2026 09:00  o n8n validou a venda: o contrato pode ter saído com o link, e o Eliteens não o conhece (confira no n8n; o aluno vai à mão)
@@ -752,9 +755,9 @@ passaram pela validação (bloqueadas, abandonadas, o n8n fora).
   variável falta ou está errada; nenhuma venda do Eliteens sai até corrigir
   (e recriar o backend: `sudo docker compose up -d backend`).
 - `reserva da ficha do Eliteens <protocolo>: o número já é de outra venda`:
-  dois *Finalizar* sortearam o mesmo número (ou outra pessoa repetiu o número
-  de uma venda). Nada muda: a tela troca o número do contrato e pede para
-  finalizar de novo.
+  duas vendas sortearam o mesmo número (de pessoas diferentes, ou da mesma
+  pessoa em atendimentos diferentes), ou alguém repetiu o número de uma venda.
+  Nada muda: a tela troca o número do contrato e pede para finalizar de novo.
 - `pré-cadastro do Eliteens <protocolo> sem a reserva do link da ficha`: uma
   aba de antes do deploy (acima). O aluno vai à mão.
 

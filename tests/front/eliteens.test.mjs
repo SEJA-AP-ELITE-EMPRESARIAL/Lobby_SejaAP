@@ -52,7 +52,7 @@ const lobby = new Function(
   + ' faltasDoContratanteEliteens, faltasDoParticipanteEliteens, faltasDaTurmaEliteens,'
   + ' faltasDoPagamentoEliteens, numeroDoContratoEliteens, payloadDoEliteens, valoresDoEliteens, getCat, stepsDoFluxo,'
   + ' fluxoDaVenda, comPrimeiroVencimentoEliteens, codigoDaTurmaEliteens, preCadastroDoEliteens, enderecoEmLinhaEliteens,'
-  + ' isCelularEliteens, ORIGENS_ELITEENS, MODALIDADES_ELITEENS, comTipoPessoaEliteens };',
+  + ' isCelularEliteens, ORIGENS_ELITEENS, MODALIDADES_ELITEENS, comTipoPessoaEliteens, idDoAtendimentoEliteens };',
 )(
   async () => { throw new Error('o Eliteens não chama o backend daqui'); },
   () => false,
@@ -392,6 +392,21 @@ test('participante: só o nome completo falta (TSK-1866), na PF e na PJ', () => 
   assert.deepEqual(lobby.faltasDoParticipanteEliteens({ ...lobby.vendaEliteensEmBranco(), eltParNome: JOVEM.nome }), []);
 });
 
+test('o id do atendimento (TSK-1866): sorteado a cada venda nova, no formato que a reserva do backend aceita', () => {
+  const ids = new Set(Array.from({ length: 50 }, () => lobby.idDoAtendimentoEliteens()));
+  assert.equal(ids.size, 50);
+  // O backend aceita [A-Za-z0-9_-]{16,64}; a tela manda 32 letras hexadecimais.
+  for (const id of ids) assert.match(id, /^[0-9a-f]{32}$/);
+  // O estado em branco (o de cada venda nova, no `restart`) traz um id novo.
+  const a = lobby.vendaEliteensEmBranco();
+  const b = lobby.vendaEliteensEmBranco();
+  assert.match(a.eltAtendimento, /^[0-9a-f]{32}$/);
+  assert.notEqual(a.eltAtendimento, b.eltAtendimento);
+  // Nem o payload do n8n nem o pré-cadastro o levam: é só da reserva.
+  assert.ok(!JSON.stringify(lobby.payloadDoEliteens(venda(), 'ELT-261210312345', VENDA_EM)).includes(a.eltAtendimento));
+  assert.ok(!JSON.stringify(lobby.preCadastroDoEliteens(venda(), 'ELT-261210312345', VENDA_EM)).includes('eltAtendimento'));
+});
+
 test('nomes acima do teto do Eliteens barram a etapa, antes de o contrato sair com o link (TSK-1866)', () => {
   // O backend recusa o pré-cadastro com o nome do jovem acima de 120 letras e o
   // do contratante (ou a razão social) acima de 200, contados com os espaços
@@ -578,8 +593,8 @@ test('o webhook do Eliteens está ligado (TSK-1850), e o Finalizar ainda depende
 
 test('a reserva do link da ficha vai antes do POST ao n8n, e o link vai no participante (TSK-1866)', () => {
   const finalizar = html.slice(html.indexOf('const finalizeEliteens = async () =>'), html.indexOf('const finalize = async () =>'));
-  // Com o comprovante que vai ao n8n (o `enviaVenda` o pôs no payload).
-  assert.match(finalizar, /const reservaAFicha = async \(p\) => \{\n\s+const ficha = await reservaFichaEliteens\(protocolo, p\.comprovante\);\n\s+p\.participante\.ficha_url = ficha\.ficha_url;\n\s+p\.participante\.ficha_expira_em = ficha\.ficha_expira_em;\n\s+\};/);
+  // Com o comprovante que vai ao n8n (o `enviaVenda` o pôs no payload) e o id do atendimento.
+  assert.match(finalizar, /const reservaAFicha = async \(p\) => \{\n\s+const ficha = await reservaFichaEliteens\(protocolo, p\.comprovante, s\.eltAtendimento\);\n\s+p\.participante\.ficha_url = ficha\.ficha_url;\n\s+p\.participante\.ficha_expira_em = ficha\.ficha_expira_em;\n\s+\};/);
   assert.ok(finalizar.indexOf('const reservaAFicha') < finalizar.indexOf('await enviaEsta('));
   // No `enviaVenda`: depois do comprovante, antes do POST; se ele lançar, nada vai.
   const enviaVenda = html.slice(html.indexOf('async function enviaVenda('), html.indexOf('function criaEnviaEsta('));
