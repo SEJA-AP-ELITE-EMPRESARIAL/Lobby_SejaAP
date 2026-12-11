@@ -735,7 +735,16 @@ no `/django-admin/` (filtro *reservado*, sem o token), e o reenvio do cron a
 dias, sem a venda confirmada, apagada(s)."). Uma `reservado` de uma venda que
 o n8n **aceitou** (a confirmação não chegou: o Lobby fora na hora) é um contrato
 com um link que o Eliteens não conhece: a tela mostrou "não foi registrado:
-avise a coordenação", e a coordenação cadastra o aluno à mão.
+avise a coordenação", e a coordenação cadastra o aluno à mão. O `--listar` a
+marca pelo comprovante, que o n8n validou:
+
+```text
+ELT-261210312345  reservado  0 tentativa(s)  criado em 10/12/2026 09:00  o n8n validou a venda: o contrato pode ter saído com o link, e o Eliteens não o conhece (confira no n8n; o aluno vai à mão)
+```
+
+(A validação é o passo do n8n antes de responder à tela: confira no n8n se a
+venda daquele número seguiu.) As `reservado` sem a marca são vendas que não
+passaram pela validação (bloqueadas, abandonadas, o n8n fora).
 
 **No log, os ERRORs novos:**
 
@@ -755,8 +764,8 @@ admin: só sai na resposta da reserva, dentro do `ficha_url`.
 **Caminho de volta**, nesta ordem e num horário sem vendas do Eliteens:
 
 1. Com o backend novo ainda no ar, liste (`reenviar_pre_cadastros_eliteens
-   --listar`) e anote os `reservado`: os de venda que o n8n aceitou, a
-   coordenação cadastra à mão.
+   --listar`) e anote os `reservado` marcados "o n8n validou a venda": esses
+   alunos a coordenação cadastra à mão.
 2. Ainda com o backend novo, apague as reservas e desfaça a migration (com
    linhas `reservado`, a situação ficaria fora da lista do código de antes):
 

@@ -498,7 +498,9 @@ Casais — Produto → Contratante → Participante → Turma → Pagamento → 
     os dois e ficam. Se já havia algum deles, a tela avisa para conferir se
     valem para o tipo novo.
 - **Participante** (desde a TSK-1866, 11/12/2026): **só o nome completo** do
-  jovem (obrigatório, "Como deve aparecer no contrato e no Eliteens."), o aviso
+  jovem (obrigatório, "Como deve aparecer no contrato e no Eliteens."; até 120
+  letras, o teto do Eliteens, e o do contratante ou a razão social até 200: o
+  backend recusaria o pré-cadastro depois do n8n, com o link já no contrato), o aviso
   "O resto a família preenche." e a autorização de uso de imagem no Instagram,
   que abre desmarcada ("não"). Igual na PF e na PJ. O resto (nascimento,
   contato, documentos, endereço e o **responsável pelo jovem**) a família

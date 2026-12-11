@@ -1122,6 +1122,54 @@ test('o n8n fora no primeiro Finalizar: o de novo reserva o mesmo link (com o co
   expect(recebidos[0].corpo).toEqual(preCadastroPf(contrato, venda));
 });
 
+test('o número do contrato já é de outra venda (409 na reserva): nada vai ao n8n, a tela troca o número, e a venda vai com o novo', async ({ page, request }) => {
+  const n8n = await n8nFalso(page);
+  const ficha = respostasDaFicha(page);
+  const contrato = await ateOResumoPf(page);
+
+  // A primeira reserva bate no número de outra venda (os cinco dígitos
+  // sorteados coincidiram); as outras vão ao backend.
+  let recusadas = 0;
+  await page.route(`**${ROTA_DA_FICHA}`, (route) => {
+    if (recusadas > 0) return route.fallback();
+    recusadas += 1;
+    return route.fulfill({
+      status: 409, contentType: 'application/json',
+      body: JSON.stringify({ erro: 'Este número de contrato já é de outra venda.', motivo: 'numero_de_outra_venda' }),
+    });
+  });
+  await finalizar(page).click();
+  const aviso = page.getByRole('status').filter({ hasText: 'já é de outra venda' });
+  await expect(aviso).toHaveText(new RegExp(
+    `^sync_problemO número do contrato ${contrato} já é de outra venda, e passou a ser (ELT-\\d{6}3\\d{5})\\. Confira e finalize de novo\\.$`,
+  ));
+  const novo = (await aviso.textContent()).match(/passou a ser (ELT-\d{12})/)[1];
+  expect(novo).not.toBe(contrato);
+  // O mesmo dia e a mesma forma (o boleto, dígito 3): só os cinco sorteados mudam.
+  expect(novo.slice(0, 11)).toBe(contrato.slice(0, 11));
+  await etapa(page, 'Confirme o pedido');
+  await expect(page.locator('[data-numero-contrato]')).toHaveText(novo);
+  await expect(erroDoEnvio(page)).toHaveCount(0);
+  await expect(finalizar(page)).toBeEnabled();
+  await page.waitForTimeout(500);
+  expect(n8n.vendas).toEqual([]);
+  expect(await preCadastrosRecebidos(request)).toEqual([]);
+
+  // O Finalizar de novo vai com o número novo, e com o link dele.
+  await finalizar(page).click();
+  await expect(page.getByRole('heading', { name: 'Venda enviada!' })).toBeVisible();
+  await expect(page.locator('[data-protocolo]')).toHaveText(novo);
+  expect(ficha).toEqual([409, 201]);
+  expect(n8n.vendas).toHaveLength(1);
+  const [venda] = n8n.vendas;
+  expect(venda.id_venda).toBe(novo);
+  expect(venda.numero_contrato).toBe(novo);
+  expect(venda.participante).toEqual(participanteDoN8n());
+  await expect.poll(async () => (await preCadastrosRecebidos(request)).length).toBe(1);
+  const [recebido] = await preCadastrosRecebidos(request);
+  expect(recebido.corpo).toEqual(preCadastroPf(novo, venda));
+});
+
 test('celular (390 px): a reserva sem resposta mostra o erro e não manda nada; de novo, a venda vai com o link', async ({ browser, request }) => {
   const contexto = await browser.newContext({
     baseURL: process.env.E2E_URL,
