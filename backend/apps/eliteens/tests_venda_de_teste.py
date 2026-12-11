@@ -5,7 +5,9 @@ gravado nem vai ao Eliteens, nem pela rota nem pelo reenvio do cron.
 A tela nem chama a rota na venda de teste (`tests/front/`). Aqui, o servidor:
 
 - a rota recusa (422) o pré-cadastro com o CNPJ de teste na empresa, com ou sem
-  máscara, antes de olhar o comprovante, sem gravar e sem POST ao Eliteens;
+  máscara, antes de olhar o comprovante, sem gravar e sem POST ao Eliteens (com
+  outro separador, que só a limpeza da tela tira, depois do comprovante e
+  também antes de gravar);
 - o comprovante da venda do Eliteens PJ com o CNPJ de teste nem é emitido;
 - o envio (`cliente.enviar`, por onde passam a rota e o cron) não manda corpo
   com CNPJ de teste: a linha gravada antes desta regra vira `erro`, e nem o
@@ -72,6 +74,17 @@ class RotaTest(Base):
         with self.assertLogs("apps.eliteens", level="WARNING"):
             resposta = self.envia(pre_de_teste(FALSO_1), "nao.confere")
         self.assertEqual(resposta.status_code, 422, resposta.content)
+        self.assertNadaGravado()
+
+    def test_separador_fora_da_mascara_tambem_e_recusado_sem_gravar(self):
+        """A limpeza da tela tira todo não dígito; a conferência do corpo cru, só
+        a máscara. O CNPJ que só vira o de teste na limpeza também não é gravado."""
+        token = self.comprovante()
+        for cnpj in ("11,111,111/1000-00", "(11111111100000)", "11111111100000x"):
+            with self.subTest(cnpj=cnpj), self.assertLogs("apps.eliteens", level="WARNING"):
+                resposta = self.envia(pre_de_teste(cnpj), token)
+                self.assertEqual(resposta.status_code, 422, resposta.content)
+                self.assertEqual(resposta.json(), {"erro": RECUSA_DO_PRE_CADASTRO})
         self.assertNadaGravado()
 
     def test_a_venda_ja_gravada_nao_e_devolvida_para_o_cnpj_de_teste(self):

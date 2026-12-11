@@ -275,7 +275,9 @@ def registrar(corpo, consultor):
     Com um CNPJ de teste em qualquer lugar do corpo (TSK-1846; na PJ, o
     `empresa.cnpj`), `VendaDeTeste` antes de tudo: nada é gravado, nada vai ao
     Eliteens, e o comprovante nem é olhado. A tela nem chama a rota na venda de
-    teste; quem chega aqui é uma aba antiga ou um POST montado à mão.
+    teste; quem chega aqui é uma aba antiga ou um POST montado à mão. O CNPJ
+    que só vira o de teste na limpeza (separador fora da máscara) é recusado do
+    mesmo jeito, depois do comprovante e antes de gravar.
     """
     if cnpj_de_teste_em(corpo):
         raise VendaDeTeste(RECUSA_DO_PRE_CADASTRO)
@@ -291,6 +293,12 @@ def registrar(corpo, consultor):
         return _a_mesma_venda(existente, comprovante), False
 
     corpo_do_eliteens = montar_corpo(da_tela(dados), comprovante, consultor)
+    if cnpj_de_teste_em(corpo_do_eliteens):
+        # A conferência de cima só tira a máscara (ponto, hífen, barra e
+        # espaço); a limpeza da tela tira todo não dígito, e um POST montado à
+        # mão ("11,111,111/1000-00") só vira o CNPJ de teste aqui. Antes do
+        # `create`: nem gravado.
+        raise VendaDeTeste(RECUSA_DO_PRE_CADASTRO)
     if comprovante.consumido_em is None:
         # A rota aceita o comprovante só assinado (o contrato da TSK-1850), mas o
         # caminho normal é o n8n validá-lo ANTES de responder à tela. Sem a
