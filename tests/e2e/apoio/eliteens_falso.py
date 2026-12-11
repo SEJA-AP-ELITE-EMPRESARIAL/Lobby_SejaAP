@@ -10,6 +10,12 @@ Responde à rota da TSK-1849 como o contrato de lá:
   `numero_venda` repete; 401 sem a chave certa; 400 com CPF, RG ou endereço em
   `aluno`; 503 depois de `POST /_cair` (o Eliteens fora), até `POST /_voltar`;
   400 `dados_invalidos` depois de `POST /_recusar` (o dado recusado lá).
+- a venda com a ficha (TSK-1865, o que o Lobby manda desde a TSK-1866): com
+  `ficha` ou `contratante` no corpo, confere como o de lá — o aluno só com o
+  nome; o contratante com `tipo` PF ou PJ, `nome` (até 200) e o endereço numa
+  linha (até 300); a `ficha.token` de 43 a 128 letras `[A-Za-z0-9_-]`, que não
+  pode ser de outra venda; e a `ficha.expira_em` entre hoje e daqui a 90 dias.
+  Fora disso, 400 `dados_invalidos` com o campo.
 
 E portas para o teste olhar o que chegou, que o de verdade não tem:
 
@@ -19,7 +25,9 @@ E portas para o teste olhar o que chegou, que o de verdade não tem:
 
 Uso: python eliteens_falso.py <porta>.
 """
+import datetime
 import json
+import re
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -31,7 +39,56 @@ CAMINHO = "/api/integracoes/lobby/pre-cadastros/"
 _trava = threading.Lock()
 _recebidos = []
 _vendas = {}
+_tokens = {}
 _estado = {"fora": False, "recusar": False}
+_TOKEN = re.compile(r"[A-Za-z0-9_-]{43,128}")
+MAX_DIAS_DO_LINK = 90
+
+
+def _validade(texto):
+    """A data de `expira_em`: AAAA-MM-DD ou um instante ISO com fuso."""
+    if not isinstance(texto, str):
+        return None
+    try:
+        return datetime.date.fromisoformat(texto)
+    except ValueError:
+        pass
+    try:
+        instante = datetime.datetime.fromisoformat(texto)
+    except ValueError:
+        return None
+    return instante.date() if instante.tzinfo else None
+
+
+def _campo_errado_da_venda_com_ficha(dados):
+    """O primeiro campo fora do contrato da TSK-1865, ou None."""
+    aluno = dados.get("aluno")
+    if not isinstance(aluno, dict) or set(aluno) != {"nome"} or not str(aluno["nome"]).strip():
+        return "aluno"
+    contratante = dados.get("contratante")
+    if not isinstance(contratante, dict):
+        return "contratante"
+    if contratante.get("tipo") not in ("PF", "PJ"):
+        return "contratante.tipo"
+    nome = contratante.get("nome")
+    if not isinstance(nome, str) or not nome.strip() or len(nome) > 200:
+        return "contratante.nome"
+    endereco = contratante.get("endereco", "")
+    if not isinstance(endereco, str) or len(endereco) > 300 or "\n" in endereco:
+        return "contratante.endereco"
+    ficha = dados.get("ficha")
+    if not isinstance(ficha, dict):
+        return "ficha"
+    if not isinstance(ficha.get("token"), str) or not _TOKEN.fullmatch(ficha["token"]):
+        return "ficha.token"
+    validade = _validade(ficha.get("expira_em"))
+    hoje = datetime.date.today()
+    if validade is None or not hoje <= validade <= hoje + datetime.timedelta(days=MAX_DIAS_DO_LINK):
+        return "ficha.expira_em"
+    dono = _tokens.get(ficha["token"])
+    if dono is not None and dono != dados.get("numero_venda"):
+        return "ficha.token"
+    return None
 
 
 class Eliteens(BaseHTTPRequestHandler):
@@ -57,6 +114,7 @@ class Eliteens(BaseHTTPRequestHandler):
             with _trava:
                 _recebidos.clear()
                 _vendas.clear()
+                _tokens.clear()
                 _estado["fora"] = False
                 _estado["recusar"] = False
             return self._responder(204)
@@ -94,9 +152,16 @@ class Eliteens(BaseHTTPRequestHandler):
                                          "campos": {"aluno": "x"}})
         numero = dados.get("numero_venda")
         with _trava:
+            if "ficha" in dados or "contratante" in dados:
+                errado = _campo_errado_da_venda_com_ficha(dados)
+                if errado:
+                    return self._responder(400, {"erro": "dados_invalidos", "mensagem": "Confira os campos.",
+                                                 "campos": {errado: "x"}})
             if numero in _vendas:
                 return self._responder(200, {"id": _vendas[numero]})
             _vendas[numero] = len(_vendas) + 1
+            if isinstance(dados.get("ficha"), dict):
+                _tokens[dados["ficha"]["token"]] = numero
             return self._responder(201, {"id": _vendas[numero]})
 
     def log_message(self, formato, *args):

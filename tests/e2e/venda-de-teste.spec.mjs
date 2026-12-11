@@ -56,7 +56,8 @@ async function n8nBloqueado(page) {
 
 /** As chamadas do Lobby às rotas de venda (comprovante, validar e, desde a
  * TSK-1850, o pré-cadastro do Eliteens, que o backend manda adiante). */
-const ROTAS_DE_VENDA = ['/api/venda/comprovante', '/api/venda/validar', '/api/venda/eliteens/pre-cadastro'];
+// A reserva do link da ficha do Eliteens (TSK-1866) também é da venda: na de teste, não sai.
+const ROTAS_DE_VENDA = ['/api/venda/comprovante', '/api/venda/validar', '/api/venda/eliteens/pre-cadastro', '/api/venda/eliteens/ficha'];
 function rotasDeVenda(page) {
   const chamadas = [];
   page.on('request', (pedido) => {
@@ -383,14 +384,8 @@ test('Eliteens PJ com 22.222.222/2000-00: nem o webhook do n8n nem o pré-cadast
   await continuar(page);
 
   await etapa(page, 'Participante');
+  // Do participante, só o nome (TSK-1866).
   await page.locator('#elt-par-nome').fill('Caio Fagundes Albuquerque');
-  await page.locator('#elt-par-cpf').fill('294.199.881-04');
-  await page.locator('#elt-par-nascimento').fill('2011-11-10');
-  await page.locator('#elt-par-email').fill('caio@exemplo.invalid');
-  await page.locator('#elt-par-telefone').fill('48998761234');
-  await page.locator('#elt-resp-nome').fill('Marcos Fagundes Albuquerque');
-  await page.locator('#elt-resp-whatsapp').fill('48991237654');
-  await page.locator('#elt-resp-email').fill('marcos@exemplo.invalid');
   await continuar(page);
 
   await etapa(page, 'Turma');
@@ -412,6 +407,10 @@ test('Eliteens PJ com 22.222.222/2000-00: nem o webhook do n8n nem o pré-cadast
   const payload = await confereVendaDeTeste(page, TESTE_2);
   expect(payload.contratante.cnpj).toBe('22222222200000');
   expect(payload.comprovante_valores.fluxo).toBe('eliteens');
+  // Sem comprovante não há reserva do link da ficha (TSK-1866): ele vai vazio.
+  expect(payload.participante).toEqual({
+    nome: 'Caio Fagundes Albuquerque', ficha_url: null, ficha_expira_em: null, autorizacao_instagram: false,
+  });
   // O pré-cadastro, que iria ao Lobby (e dele ao Eliteens), aparece e não sai.
   const pre = page.locator('[data-outro-de-teste="/api/venda/eliteens/pre-cadastro"]');
   await expect(pre).toContainText('O pré-cadastro do aluno no Eliteens, que também não saiu');
