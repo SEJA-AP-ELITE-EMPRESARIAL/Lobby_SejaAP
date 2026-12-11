@@ -18,7 +18,10 @@
 // - sair (ou cair) com o comprovante pendente: nada vai ao webhook depois;
 // - o pré-cadastro do Eliteens depois da venda (TSK-1850): só ao backend do
 //   Lobby, com a sessão e o comprovante; o 401 dele não derruba a sessão, e
-//   nada dele lança nem volta à venda.
+//   nada dele lança nem volta à venda;
+// - a reserva do link da ficha do Eliteens ANTES do n8n (TSK-1866): com a
+//   sessão e o comprovante da venda; o link vai no `participante` do POST ao
+//   n8n; se ela falhar, a venda NÃO vai ao n8n, e o erro diz o que fazer.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -50,7 +53,7 @@ const EXPOSTOS = [
   'ComprovanteRecusado', 'autorizaNegociacao', 'marcaDoMomento', 'aindaVale', 'criaEnviaEsta',
   'cnpjsDeTeste', 'guardaCnpjsDeTeste', 'VendaDeTeste',
   'enviaPreCadastroEliteens', 'ELITEENS_PRE_CADASTRO_ROTA', 'ELITEENS_PRE_CADASTRO_ESPERAS_MS',
-  'vendaBloqueadaNoN8n',
+  'vendaBloqueadaNoN8n', 'reservaFichaEliteens', 'FichaNaoReservada', 'ELITEENS_FICHA_ROTA',
 ];
 
 // ----- o mundo de mentira -----------------------------------------------------
@@ -546,9 +549,14 @@ test('rede fora numa sessão que já acabou é fim de sessão, e não rede (nada
 
 // ----- o pré-cadastro do Eliteens (TSK-1850) ---------------------------------
 
+// O `preCadastroDoEliteens` da TSK-1866 (o contrato da TSK-1865), na PF.
 const PRE_CADASTRO = {
-  nome: 'Caio Fagundes Albuquerque', nascimento: '2011-03-15', email: 'caio.albuquerque@exemplo.invalid',
-  responsavel: { nome: 'Renata Fagundes Albuquerque', whatsapp: '48998761234', email: 'renata.albuquerque@exemplo.invalid' },
+  nome: 'Caio Fagundes Albuquerque',
+  contratante: {
+    tipo: 'PF', nome: 'Renata Fagundes Albuquerque',
+    endereco: 'Rua das Acácias, 210 - Apto 31 - Centro - Florianópolis/SC - 88010-400',
+    telefone: '48998761234', email: 'renata.albuquerque@exemplo.invalid',
+  },
   empresa: null, origem: 'pro', modalidade: 'completa', inicio: '2027-02-01', turma: 'ELT-2026-12',
   numero_venda: 'ELT-261210312345',
 };
@@ -733,6 +741,168 @@ test('sem sessão, o App não mostra catálogo nem formulário', () => {
   const login = render.indexOf('if (!sessao) return <TelaDeLogin');
   assert.ok(login > 0, 'o login tem de ser o primeiro retorno do render');
   assert.ok(login < render.indexOf('renderLobby()') && login < render.indexOf('<div className="app-shell">'));
+});
+
+// ----- a reserva do link da ficha do Eliteens (TSK-1866) ---------------------
+
+const PROTOCOLO_ELT = 'ELT-261210312345';
+const ELT_WEBHOOK = 'https://n8n.sejaap.com.br/webhook/onboarding-cliente-eliteens';
+const VALORES_ELT = {
+  fluxo: 'eliteens', categoria_id: 'produtos', produto_id: 'eliteens', negociado: false, valor_total: 6564,
+  valor_mensal: null, entrada: 6564, cronograma: [], protocolo: PROTOCOLO_ELT,
+  eliteens: { modalidade: 'parcelada', forma: 'boleto', qtd_parcelas: 12, valor_parcela: 547 }, cnpj: null,
+};
+// O token da ficha é do backend; aqui, um inventado com a forma dele.
+const FICHA = {
+  protocolo: PROTOCOLO_ELT,
+  ficha_url: 'https://eliteens.exemplo.invalid/ficha/Tk3nDaF1chaInventadoParaOTeste_0123456789abc',
+  ficha_expira_em: '2027-01-09T09:00:00-03:00',
+};
+const payloadEliteens = () => ({
+  id_venda: PROTOCOLO_ELT, numero_contrato: PROTOCOLO_ELT, produto: 'ELITEENS',
+  participante: { nome: 'Caio Fagundes Albuquerque', ficha_url: null, ficha_expira_em: null, autorizacao_instagram: false },
+  autorizacao_instagram: false,
+});
+// O `reservaAFicha` do Finalizar do Eliteens (`finalizeEliteens`).
+const reservaAFicha = (l) => async (p) => {
+  const ficha = await l.reservaFichaEliteens(PROTOCOLO_ELT, p.comprovante);
+  p.participante.ficha_url = ficha.ficha_url;
+  p.participante.ficha_expira_em = ficha.ficha_expira_em;
+};
+function regraDoEliteens({ ficha = () => resposta(201, FICHA), comprovante } = {}) {
+  const venda = regraDaVenda(comprovante ? { comprovante } : {});
+  return (url, init) => (url === '/api/venda/eliteens/ficha' ? ficha(url, init) : venda(url, init));
+}
+
+test('a reserva do link da ficha vai antes do n8n, com a sessão e o comprovante, e o link vai no participante', async () => {
+  const l = lobby(regraDoEliteens());
+  const geracao = l.iniciaSessao(LOGIN_OK) && l.sessaoLobby.geracao;
+  await l.enviaVenda({ url: ELT_WEBHOOK, payload: payloadEliteens(), valores: VALORES_ELT, geracao, antesDoPost: reservaAFicha(l) });
+  // Nesta ordem: o comprovante, a reserva e o n8n.
+  // (A lista dos CNPJs de teste é perguntada de novo a cada envio, antes de tudo.)
+  assert.deepEqual(l.fetch.chamadas.map((c) => c.url).filter((u) => u !== '/api/venda/cnpjs-de-teste'),
+    ['/api/venda/comprovante', '/api/venda/eliteens/ficha', ELT_WEBHOOK]);
+  const [reserva] = l.fetch.para('/api/venda/eliteens/ficha');
+  assert.equal(l.ELITEENS_FICHA_ROTA, '/api/venda/eliteens/ficha');
+  assert.equal(reserva.init.method, 'POST');
+  assert.equal(reserva.headers.Authorization, `Bearer ${LOGIN_OK.token}`);
+  assert.equal(reserva.headers['Content-Type'], 'application/json');
+  // O comprovante desta venda (o mesmo que vai ao n8n) e o número dela.
+  assert.deepEqual(reserva.corpo, { comprovante: 'id.assinatura', numero_venda: PROTOCOLO_ELT });
+  const [envio] = l.fetch.para('n8n.sejaap.com.br');
+  assert.deepEqual(envio.corpo.participante, {
+    nome: 'Caio Fagundes Albuquerque', ficha_url: FICHA.ficha_url, ficha_expira_em: FICHA.ficha_expira_em, autorizacao_instagram: false,
+  });
+  assert.equal(envio.corpo.comprovante, 'id.assinatura');
+  // O navegador não fala com o Eliteens: só com o Lobby e o n8n.
+  assert.ok(l.fetch.chamadas.every((c) => c.url.startsWith('/api/') || c.url.startsWith('https://n8n.sejaap.com.br/')));
+});
+
+test('a reserva que falha PARA a venda: nada vai ao n8n, e o erro diz o que fazer, sem o link', async () => {
+  const servidor503 = 'O link da ficha do Eliteens não está configurado neste servidor (ELITEENS_URL). A venda não foi enviada: avise a equipe técnica.';
+  for (const [nome, ficha, mensagem] of [
+    ['rede', () => { throw new TypeError('rede'); }, 'Não foi possível reservar o link da ficha do participante: o Lobby não respondeu. A venda não foi enviada: tente de novo.'],
+    ['502 sem corpo', () => resposta(502, undefined), 'Não foi possível reservar o link da ficha do participante: o Lobby não respondeu. A venda não foi enviada: tente de novo.'],
+    ['503 sem a ELITEENS_URL', () => resposta(503, { erro: servidor503 }), servidor503],
+    ['403', () => resposta(403, { erro: 'O comprovante não é desta venda.' }), 'O comprovante não é desta venda. A venda não foi enviada.'],
+    ['429', () => resposta(429, { detail: 'Request was throttled.' }), 'Não foi possível reservar o link da ficha do participante: o Lobby não respondeu. A venda não foi enviada: tente de novo.'],
+    // O 200 que não é a reserva desta venda (outro número, sem link, link que não é http).
+    ['200 de outro número', () => resposta(200, { ...FICHA, protocolo: 'ELT-261210300000' }), null],
+    ['200 sem link', () => resposta(201, { protocolo: PROTOCOLO_ELT }), null],
+    ['200 com link estranho', () => resposta(201, { ...FICHA, ficha_url: 'javascript:alert(1)' }), null],
+    ['200 sem corpo', () => resposta(201, undefined), null],
+  ]) {
+    const l = lobby(regraDoEliteens({ ficha }));
+    const geracao = l.iniciaSessao(LOGIN_OK) && l.sessaoLobby.geracao;
+    await assert.rejects(
+      l.enviaVenda({ url: ELT_WEBHOOK, payload: payloadEliteens(), valores: VALORES_ELT, geracao, antesDoPost: reservaAFicha(l) }),
+      (e) => {
+        assert.ok(e instanceof l.FichaNaoReservada, nome);
+        assert.equal(e.handled, true, nome);
+        assert.equal(e.outraVenda, false, nome);
+        if (mensagem) assert.equal(e.message, mensagem, nome);
+        assert.ok(/A venda não foi enviada/.test(e.message), nome);
+        assert.ok(!e.message.includes('/ficha/') && !e.message.includes('Tk3nDaF1cha'), `${nome}: o link não vai ao erro`);
+        return true;
+      },
+    );
+    assert.equal(l.fetch.para('n8n.sejaap.com.br').length, 0, `${nome}: nada ao n8n`);
+    assert.equal(l.quedas.length, 0, `${nome}: a sessão fica`);
+  }
+});
+
+test('sem comprovante (o Lobby fora), não há reserva, e a venda do Eliteens não vai ao n8n', async () => {
+  const l = lobby(regraDoEliteens({ comprovante: () => { throw new TypeError('rede'); } }));
+  const geracao = l.iniciaSessao(LOGIN_OK) && l.sessaoLobby.geracao;
+  await assert.rejects(
+    l.enviaVenda({ url: ELT_WEBHOOK, payload: payloadEliteens(), valores: VALORES_ELT, geracao, antesDoPost: reservaAFicha(l) }),
+    (e) => e instanceof l.FichaNaoReservada && /tente de novo/.test(e.message),
+  );
+  assert.equal(l.fetch.para('/api/venda/eliteens/ficha').length, 0);
+  assert.equal(l.fetch.para('n8n.sejaap.com.br').length, 0);
+});
+
+test('o 409 da reserva é o número já de outra venda (`outraVenda`), e nada vai ao n8n', async () => {
+  const l = lobby(regraDoEliteens({ ficha: () => resposta(409, { erro: 'Este número de contrato já é de outra venda.', motivo: 'numero_de_outra_venda' }) }));
+  const geracao = l.iniciaSessao(LOGIN_OK) && l.sessaoLobby.geracao;
+  await assert.rejects(
+    l.enviaVenda({ url: ELT_WEBHOOK, payload: payloadEliteens(), valores: VALORES_ELT, geracao, antesDoPost: reservaAFicha(l) }),
+    (e) => e instanceof l.FichaNaoReservada && e.outraVenda === true && e.message === 'Este número de contrato já é de outra venda.',
+  );
+  assert.equal(l.fetch.para('n8n.sejaap.com.br').length, 0);
+});
+
+test('o 401 da reserva derruba a sessão, como o do comprovante, e nada vai ao n8n', async () => {
+  const l = lobby(regraDoEliteens({ ficha: () => resposta(401, { erro: 'Sessão encerrada.' }) }));
+  const geracao = l.iniciaSessao(LOGIN_OK) && l.sessaoLobby.geracao;
+  await assert.rejects(
+    l.enviaVenda({ url: ELT_WEBHOOK, payload: payloadEliteens(), valores: VALORES_ELT, geracao, antesDoPost: reservaAFicha(l) }),
+    (e) => e.sessaoDerrubada,
+  );
+  assert.equal(l.fetch.para('n8n.sejaap.com.br').length, 0);
+  assert.equal(l.quedas.length, 1);
+});
+
+test('sair com a reserva a caminho: ela volta e nada vai ao n8n', async () => {
+  const pendente = adiado();
+  const l = lobby(regraDoEliteens({ ficha: () => pendente.promessa }));
+  const geracao = l.iniciaSessao(LOGIN_OK) && l.sessaoLobby.geracao;
+  const envio = l.enviaVenda({ url: ELT_WEBHOOK, payload: payloadEliteens(), valores: VALORES_ELT, geracao, antesDoPost: reservaAFicha(l) });
+  await new Promise((r) => setTimeout(r, 0));
+  l.encerraSessao();
+  pendente.resolve(resposta(201, FICHA));
+  await assert.rejects(envio, (e) => e.sessaoTrocada);
+  assert.equal(l.fetch.para('n8n.sejaap.com.br').length, 0);
+});
+
+test('a reserva repetida (o Finalizar de novo) leva o comprovante novo e recebe o mesmo link', async () => {
+  let n = 0;
+  const l = lobby(regraDoEliteens({ comprovante: () => { n += 1; return resposta(200, { comprovante: `id-${n}.assinatura` }); } }));
+  const geracao = l.iniciaSessao(LOGIN_OK) && l.sessaoLobby.geracao;
+  for (let i = 0; i < 2; i += 1) {
+    await l.enviaVenda({ url: ELT_WEBHOOK, payload: payloadEliteens(), valores: VALORES_ELT, geracao, antesDoPost: reservaAFicha(l) });
+  }
+  assert.deepEqual(l.fetch.para('/api/venda/eliteens/ficha').map((c) => c.corpo.comprovante), ['id-1.assinatura', 'id-2.assinatura']);
+  assert.deepEqual(l.fetch.para('n8n.sejaap.com.br').map((c) => [c.corpo.comprovante, c.corpo.participante.ficha_url]),
+    [['id-1.assinatura', FICHA.ficha_url], ['id-2.assinatura', FICHA.ficha_url]]);
+});
+
+test('a venda de teste (TSK-1846) não pede a reserva: nada sai', async () => {
+  const l = lobby(regraDoEliteens());
+  const geracao = l.iniciaSessao(LOGIN_OK) && l.sessaoLobby.geracao;
+  let chamou = false;
+  const teste = await l.enviaVenda({
+    url: ELT_WEBHOOK, payload: payloadEliteens(), valores: { ...VALORES_ELT, cnpj: '11111111100000' }, geracao,
+    antesDoPost: async () => { chamou = true; },
+  });
+  assert.ok(teste instanceof l.VendaDeTeste);
+  assert.equal(chamou, false);
+  assert.deepEqual(l.fetch.chamadas.map((c) => c.url).filter((u) => u !== '/api/venda/cnpjs-de-teste'), []);
+});
+
+test('o mesmo gancho não existe nos outros fluxos: só o Eliteens passa o `antesDoPost`', () => {
+  assert.equal(html.match(/antesDoPost: /g).length, 1, 'só o Finalizar do Eliteens');
+  assert.equal(html.match(/reservaFichaEliteens\(/g).length, 2, 'a definição e a chamada no Finalizar do Eliteens');
 });
 
 test('a venda que o n8n bloqueou (received: false) não manda o pré-cadastro', () => {
