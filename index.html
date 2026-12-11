@@ -2428,10 +2428,19 @@ function comTipoPessoaEliteens(d, tipo) {
     .some((v) => String(v || '').trim());
   return { eltTipoPessoa: tipo, eltTipoTrocado: !!d.eltTipoTrocado || havia };
 }
+// Os tetos do pré-cadastro do Eliteens (o backend, `apps/eliteens/servicos.py`,
+// MAX_NOME e MAX_CONTRATANTE), contados como lá: os espaços juntados. Passar
+// daqui faria o backend recusar o pré-cadastro DEPOIS do n8n, com o contrato já
+// fora com o link da ficha (TSK-1866): a tela barra antes.
+const ELITEENS_MAX_NOME = 120;
+const ELITEENS_MAX_CONTRATANTE = 200;
+const textoNumaLinhaEliteens = (v) => String(v || '').split(/\s+/).filter(Boolean).join(' ');
 function faltasDoContratanteEliteens(d) {
   const faltas = [];
+  const longo = textoNumaLinhaEliteens(contratanteEPfEliteens(d) ? d.eltNome : d.razaoSocial).length > ELITEENS_MAX_CONTRATANTE;
   if (contratanteEPfEliteens(d)) {
     if ((d.eltNome || '').trim().length <= 3) faltas.push('o nome completo do contratante');
+    else if (longo) faltas.push(`o nome do contratante com até ${ELITEENS_MAX_CONTRATANTE} letras (abrevie)`);
     if (!(d.eltNacionalidade || '').trim()) faltas.push('a nacionalidade do contratante');
     if (!ESTADOS_CIVIS.includes(d.eltEstadoCivil)) faltas.push('o estado civil do contratante');
     if (!(d.eltProfissao || '').trim()) faltas.push('a profissão do contratante');
@@ -2446,6 +2455,7 @@ function faltasDoContratanteEliteens(d) {
     else if (d.cnpjStatus === 'loading') faltas.push('a consulta do CNPJ terminar');
     else if (d.cnpjStatus !== 'done' && d.cnpjStatus !== 'manual') faltas.push('a consulta do CNPJ (o "Validar CNPJ")');
     if ((d.razaoSocial || '').trim().length <= 2) faltas.push('a razão social do contratante');
+    else if (longo) faltas.push(`a razão social com até ${ELITEENS_MAX_CONTRATANTE} letras (abrevie)`);
     faltas.push(...faltasDoContatoEliteens({ email: d.eltEmail, telefone: d.eltTelefone }, 'do contratante'));
   }
   return faltas.concat(faltasDoEnderecoEliteens(enderecoDoContratanteEliteens(d), ''));
@@ -2458,7 +2468,9 @@ const isCelularEliteens = (v) => /^[1-9]{2}9\d{8}$/.test(onlyDigits(v));
 // responsável a família preenche na ficha do Eliteens.
 function faltasDoParticipanteEliteens(d) {
   const faltas = [];
-  if ((d.eltParNome || '').trim().length <= 3) faltas.push('o nome completo do participante');
+  const nome = textoNumaLinhaEliteens(d.eltParNome);
+  if (nome.length <= 3) faltas.push('o nome completo do participante');
+  else if (nome.length > ELITEENS_MAX_NOME) faltas.push(`o nome do participante com até ${ELITEENS_MAX_NOME} letras (abrevie)`);
   return faltas;
 }
 // O código não falta nunca: é o do mês da venda.

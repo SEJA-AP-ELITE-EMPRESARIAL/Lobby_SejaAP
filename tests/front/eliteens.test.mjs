@@ -390,6 +390,28 @@ test('participante: só o nome completo falta (TSK-1866), na PF e na PJ', () => 
   }
   // Nascimento, CPF, contato, endereço e o responsável na PJ não fazem falta.
   assert.deepEqual(lobby.faltasDoParticipanteEliteens({ ...lobby.vendaEliteensEmBranco(), eltParNome: JOVEM.nome }), []);
+});
+
+test('nomes acima do teto do Eliteens barram a etapa, antes de o contrato sair com o link (TSK-1866)', () => {
+  // O backend recusa o pré-cadastro com o nome do jovem acima de 120 letras e o
+  // do contratante (ou a razão social) acima de 200, contados com os espaços
+  // juntados; a recusa viria DEPOIS do n8n, com o link da ficha já no contrato.
+  const longo = (n) => 'A'.repeat(n);
+  assert.deepEqual(lobby.faltasDoParticipanteEliteens(venda({ eltParNome: longo(120) })), []);
+  // Espaços a mais não contam, como no backend: 200 letras digitadas, 99 no Eliteens.
+  assert.deepEqual(lobby.faltasDoParticipanteEliteens(venda({ eltParNome: 'Ana     '.repeat(25) })), []);
+  for (const d of [venda({ eltParNome: longo(121) }), vendaPj({ eltParNome: longo(121) })]) {
+    assert.deepEqual(lobby.faltasDoParticipanteEliteens(d), ['o nome do participante com até 120 letras (abrevie)']);
+  }
+  assert.deepEqual(lobby.faltasDoContratanteEliteens(venda({ eltNome: longo(200) })), []);
+  assert.deepEqual(lobby.faltasDoContratanteEliteens(venda({ eltNome: longo(201) })),
+    ['o nome do contratante com até 200 letras (abrevie)']);
+  assert.deepEqual(lobby.faltasDoContratanteEliteens(vendaPj({ razaoSocial: longo(200) })), []);
+  assert.deepEqual(lobby.faltasDoContratanteEliteens(vendaPj({ razaoSocial: longo(201) })),
+    ['a razão social com até 200 letras (abrevie)']);
+  // O nome da PF que sobrou não conta na PJ, e vice-versa.
+  assert.deepEqual(lobby.faltasDoContratanteEliteens(vendaPj({ eltNome: longo(300) })), []);
+  assert.deepEqual(lobby.faltasDoContratanteEliteens(venda({ razaoSocial: longo(300) })), []);
   // O celular do contratante PF (o aviso da etapa Contratante) continua.
   assert.equal(lobby.isCelularEliteens('(48) 99123-4567'), true);
   assert.equal(lobby.isCelularEliteens('(08) 99123-4567'), false);
