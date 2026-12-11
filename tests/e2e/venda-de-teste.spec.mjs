@@ -11,8 +11,9 @@
  * O "Como confirmo" da tarefa, passo a passo:
  * 1. Elite com 11.111.111/1000-00 até o "Finalizar cadastro": nenhuma chamada ao
  *    n8n, e a tela mostra "Venda de TESTE: nada foi enviado" e o payload;
- * 2. o mesmo na APN e no Casais (este pergunta ao Conecta, como sempre), e no
- *    DH e no DH - Avaliação (o lobby-dh e o webhook da avaliação);
+ * 2. o mesmo na APN e no Casais (este pergunta ao Conecta, como sempre), no
+ *    DH e no DH - Avaliação (o lobby-dh e o webhook da avaliação), e no Eliteens
+ *    PJ, que nem pede o pré-cadastro ao Lobby (TSK-1850);
  * 3. 44.444.444/4000-00 (inválido, fora da lista) é recusado, como hoje;
  * 4. 22.222.222/2000-00 preenche "Empresa Teste 2" sem chamar o brasilapi-cnpj;
  * 5. o /api/venda/validar, com o token do n8n e o bloco da venda de teste, recusa.
@@ -27,6 +28,8 @@ import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
 
 const CONECTA = process.env.E2E_CONECTA;
+// O Eliteens falso (TSK-1850): o que o backend do Lobby mandou a ele.
+const ELITEENS = process.env.E2E_ELITEENS;
 const RAIZ = fileURLToPath(new URL('../../', import.meta.url));
 const PRINTS = `${resolve(RAIZ, process.env.E2E_PRINTS || 'tests/e2e/prints-da-rodada')}/`;
 const EMAIL = 'carla@e2e.sejaap.com.br';
@@ -51,12 +54,14 @@ async function n8nBloqueado(page) {
   return chamadas;
 }
 
-/** As chamadas do Lobby às rotas de venda (comprovante, validar). */
+/** As chamadas do Lobby às rotas de venda (comprovante, validar e, desde a
+ * TSK-1850, o pré-cadastro do Eliteens, que o backend manda adiante). */
+const ROTAS_DE_VENDA = ['/api/venda/comprovante', '/api/venda/validar', '/api/venda/eliteens/pre-cadastro'];
 function rotasDeVenda(page) {
   const chamadas = [];
   page.on('request', (pedido) => {
     const { pathname } = new URL(pedido.url());
-    if (pathname === '/api/venda/comprovante' || pathname === '/api/venda/validar') chamadas.push(`${pedido.method()} ${pathname}`);
+    if (ROTAS_DE_VENDA.includes(pathname)) chamadas.push(`${pedido.method()} ${pathname}`);
   });
   return chamadas;
 }
@@ -139,7 +144,7 @@ test('Elite com 11.111.111/1000-00: o inválido fora da lista recusado, a tela i
   await page.getByRole('button', { name: /Validar CNPJ/ }).click();
   await expect(page.getByText('CNPJ inválido')).toBeVisible();
   await expect(aviso(page)).toHaveCount(0);
-  await page.screenshot({ path: PRINTS + '48-teste-cnpj-invalido-fora-da-lista.png' });
+  await page.screenshot({ path: PRINTS + '54-teste-cnpj-invalido-fora-da-lista.png' });
 
   // 1. O falso: "Empresa Teste 1", sem o webhook, e o aviso de venda de teste.
   await page.locator('#emp-cnpj').fill(TESTE_1);
@@ -158,7 +163,7 @@ test('Elite com 11.111.111/1000-00: o inválido fora da lista recusado, a tela i
   await page.locator('#rep-nome').fill('Helena Duarte Vasconcelos');
   await page.locator('#rep-email').fill('helena@exemplo.invalid');
   await page.locator('#rep-telefone').fill('48998761234');
-  await page.screenshot({ path: PRINTS + '49-teste-elite-empresa.png', fullPage: true });
+  await page.screenshot({ path: PRINTS + '55-teste-elite-empresa.png', fullPage: true });
   await continuar(page);
 
   await page.locator('button.prod-row').first().click();
@@ -166,14 +171,14 @@ test('Elite com 11.111.111/1000-00: o inválido fora da lista recusado, a tela i
   await page.getByRole('button', { name: /Revisar pedido/ }).click();
   await expect(aviso(page)).toBeVisible();
   await finalizar(page).scrollIntoViewIfNeeded();
-  await page.screenshot({ path: PRINTS + '50-teste-elite-resumo.png' });
+  await page.screenshot({ path: PRINTS + '56-teste-elite-resumo.png' });
   await finalizar(page).click();
 
   const payload = await confereVendaDeTeste(page, TESTE_1);
   expect(payload.empresa.cnpj).toBe(TESTE_1);
   expect(payload.empresa.razao_social).toBe('Empresa Teste 1');
   expect(payload.comprovante_valores.fluxo).toBe('elite');
-  await page.screenshot({ path: PRINTS + '51-teste-elite-nada-enviado.png' });
+  await page.screenshot({ path: PRINTS + '57-teste-elite-nada-enviado.png' });
   expect(n8n).toEqual([]);
   expect(venda).toEqual([]);
 
@@ -199,7 +204,7 @@ test('APN com 22.222.222/2000-00: "Empresa Teste 2" sem o brasilapi-cnpj, e nada
   await page.getByPlaceholder('Nome do contato na empresa').fill('Otávio Brandão Lacerda');
   await page.getByPlaceholder('email@empresa.com.br').fill('otavio@exemplo.invalid');
   await page.getByPlaceholder('(00) 00000-0000').fill('48998761234');
-  await page.screenshot({ path: PRINTS + '52-teste-apn-cliente.png', fullPage: true });
+  await page.screenshot({ path: PRINTS + '58-teste-apn-cliente.png', fullPage: true });
   await continuar(page);
 
   await page.getByPlaceholder('0,00').fill('37000');
@@ -211,7 +216,7 @@ test('APN com 22.222.222/2000-00: "Empresa Teste 2" sem o brasilapi-cnpj, e nada
   expect(payload.empresa.cnpj).toBe(TESTE_2);
   expect(payload.empresa.razao_social).toBe('Empresa Teste 2');
   expect(payload.comprovante_valores.fluxo).toBe('apn');
-  await page.screenshot({ path: PRINTS + '53-teste-apn-nada-enviado.png' });
+  await page.screenshot({ path: PRINTS + '59-teste-apn-nada-enviado.png' });
   expect(n8n).toEqual([]);
   expect(venda).toEqual([]);
 });
@@ -261,7 +266,7 @@ test('Casais com 33.333.333/3000-00: o Conecta é perguntado como sempre, e nada
   const payload = await confereVendaDeTeste(page, TESTE_3);
   expect(payload.contratante.documento).toBe(TESTE_3);
   expect(payload.comprovante_valores.casais.documento).toBe(TESTE_3);
-  await page.screenshot({ path: PRINTS + '54-teste-casais-nada-enviado.png' });
+  await page.screenshot({ path: PRINTS + '60-teste-casais-nada-enviado.png' });
   expect(n8n).toEqual([]);
   expect(venda).toEqual([]);
 
@@ -301,7 +306,7 @@ test('DH (Recrutamento e Seleção) com 11.111.111/1000-00: nada vai ao lobby-dh
 
   const payload = await confereVendaDeTeste(page, TESTE_1);
   expect(payload.comprovante_valores.fluxo).toBe('dh');
-  await page.screenshot({ path: PRINTS + '55-teste-dh-nada-enviado.png' });
+  await page.screenshot({ path: PRINTS + '61-teste-dh-nada-enviado.png' });
   expect(n8n).toEqual([]);
   expect(venda).toEqual([]);
   expect((await validar(request, payload.comprovante_valores)).motivo).toBe('valores_invalidos');
@@ -344,8 +349,82 @@ test('DH - Avaliação (PJ) com 22.222.222/2000-00: nada vai ao webhook da avali
 
   const payload = await confereVendaDeTeste(page, TESTE_2);
   expect(payload.comprovante_valores.fluxo).toBe('dh_avaliacao');
-  await page.screenshot({ path: PRINTS + '56-teste-dh-avaliacao-nada-enviado.png' });
+  await page.screenshot({ path: PRINTS + '62-teste-dh-avaliacao-nada-enviado.png' });
   expect(n8n).toEqual([]);
   expect(venda).toEqual([]);
+  expect((await validar(request, payload.comprovante_valores)).motivo).toBe('valores_invalidos');
+});
+
+test('Eliteens PJ com 22.222.222/2000-00: nem o webhook do n8n nem o pré-cadastro saem', async ({ page, request }) => {
+  const n8n = await n8nBloqueado(page);
+  const venda = rotasDeVenda(page);
+  await entrar(page);
+  await categoria(page, 'Produtos').click();
+  await page.locator('button.prod-row', { hasText: 'Eliteens' }).click();
+  await continuar(page);
+  await etapa(page, 'Dados do contratante');
+
+  // A empresa (o padrão): o falso traz "Empresa Teste 2" sem consulta, e o
+  // endereço, que a Receita traria, vai à mão.
+  await page.locator('#elt-cnpj').fill(TESTE_2);
+  await page.getByRole('button', { name: /Validar CNPJ/ }).click();
+  await expect(page.locator('#elt-razao')).toHaveValue('Empresa Teste 2');
+  await expect(aviso(page)).toBeVisible();
+  await page.locator('#elt-email').fill('financeiro@exemplo.invalid');
+  await page.locator('#elt-telefone').fill('4832221100');
+  await page.locator('#elt-cep').fill('88010400');
+  await page.locator('#elt-logradouro').fill('Rua das Acácias');
+  await page.locator('#elt-numero').fill('210');
+  await page.locator('#elt-bairro').fill('Centro');
+  await page.locator('#elt-cidade').fill('Florianópolis');
+  await page.locator('#elt-uf').fill('SC');
+  await continuar(page);
+
+  await etapa(page, 'Participante');
+  await page.locator('#elt-par-nome').fill('Caio Fagundes Albuquerque');
+  await page.locator('#elt-par-cpf').fill('294.199.881-04');
+  await page.locator('#elt-par-nascimento').fill('2011-11-10');
+  await page.locator('#elt-par-email').fill('caio@exemplo.invalid');
+  await page.locator('#elt-par-telefone').fill('48998761234');
+  await page.locator('#elt-resp-nome').fill('Marcos Fagundes Albuquerque');
+  await page.locator('#elt-resp-whatsapp').fill('48991237654');
+  await page.locator('#elt-resp-email').fill('marcos@exemplo.invalid');
+  await continuar(page);
+
+  await etapa(page, 'Turma');
+  await page.locator('#elt-turma-inicio').fill('2027-02-01');
+  await page.getByRole('button', { name: 'Externo', exact: true }).click();
+  await page.getByRole('button', { name: 'Presencial', exact: true }).click();
+  await continuar(page);
+  await etapa(page, 'Pagamento');
+  await page.locator('#elt-valor').fill('6.564,00');
+  await page.getByRole('button', { name: /Boleto parcelado/ }).click();
+  await page.locator('#elt-parcelas').selectOption('12');
+  await page.locator('#elt-dia').selectOption('10');
+  await page.locator('#elt-vencimento').fill('2027-02-10');
+  await continuar(page);
+  await etapa(page, 'Confirme o pedido');
+  await expect(aviso(page)).toBeVisible();
+  await finalizar(page).click();
+
+  const payload = await confereVendaDeTeste(page, TESTE_2);
+  expect(payload.contratante.cnpj).toBe('22222222200000');
+  expect(payload.comprovante_valores.fluxo).toBe('eliteens');
+  // O pré-cadastro, que iria ao Lobby (e dele ao Eliteens), aparece e não sai.
+  const pre = page.locator('[data-outro-de-teste="/api/venda/eliteens/pre-cadastro"]');
+  await expect(pre).toContainText('O pré-cadastro do aluno no Eliteens, que também não saiu');
+  const corpo = JSON.parse(await pre.locator('pre').textContent());
+  expect(corpo.comprovante).toBeNull();
+  expect(corpo.pre_cadastro.empresa).toEqual({ cnpj: '22222222200000', nome: 'Empresa Teste 2' });
+  expect(corpo.pre_cadastro.numero_venda).toBe(payload.id_venda);
+  await pre.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: PRINTS + '63-teste-eliteens-nada-enviado.png' });
+  expect(n8n).toEqual([]);
+  expect(venda).toEqual([]);
+  expect(await (await request.get(`${ELITEENS}/_recebidos`)).json()).toEqual([]);
+  // O "Novo cadastro" não espera pré-cadastro nenhum.
+  await expect(page.locator('[data-pre-cadastro-enviando]')).toHaveCount(0);
+
+  // O papel do n8n: o bloco da venda de teste é recusado.
   expect((await validar(request, payload.comprovante_valores)).motivo).toBe('valores_invalidos');
 });
