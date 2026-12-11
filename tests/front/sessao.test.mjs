@@ -15,7 +15,10 @@
 //   `X-Lobby-Autorizacao`; o 401 PARA a venda; rede segue a regra degradada;
 // - o `enviado_por` no payload do n8n, sem tirar nenhum campo, e o token nunca
 //   indo ao webhook;
-// - sair (ou cair) com o comprovante pendente: nada vai ao webhook depois.
+// - sair (ou cair) com o comprovante pendente: nada vai ao webhook depois;
+// - o pré-cadastro do Eliteens depois da venda (TSK-1850): só ao backend do
+//   Lobby, com a sessão e o comprovante; o 401 dele não derruba a sessão, e
+//   nada dele lança nem volta à venda.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -46,6 +49,8 @@ const EXPOSTOS = [
   'confereSessaoAoAbrir', 'confereSessao', 'enviaVenda', 'pedeComprovante', 'postCadastro',
   'ComprovanteRecusado', 'autorizaNegociacao', 'marcaDoMomento', 'aindaVale', 'criaEnviaEsta',
   'cnpjsDeTeste', 'guardaCnpjsDeTeste', 'VendaDeTeste',
+  'enviaPreCadastroEliteens', 'ELITEENS_PRE_CADASTRO_ROTA', 'ELITEENS_PRE_CADASTRO_ESPERAS_MS',
+  'vendaBloqueadaNoN8n',
 ];
 
 // ----- o mundo de mentira -----------------------------------------------------
@@ -539,6 +544,158 @@ test('rede fora numa sessão que já acabou é fim de sessão, e não rede (nada
   await assert.rejects(conferindo, (e) => e.sessaoTrocada);
 });
 
+// ----- o pré-cadastro do Eliteens (TSK-1850) ---------------------------------
+
+const PRE_CADASTRO = {
+  nome: 'Caio Fagundes Albuquerque', nascimento: '2011-03-15', email: 'caio.albuquerque@exemplo.invalid',
+  responsavel: { nome: 'Renata Fagundes Albuquerque', whatsapp: '48998761234', email: 'renata.albuquerque@exemplo.invalid' },
+  empresa: null, origem: 'pro', modalidade: 'completa', inicio: '2027-02-01', turma: 'ELT-2026-12',
+  numero_venda: 'ELT-261210312345',
+};
+const COMPROVANTE = '0b6b2f1e-4a43-4d8e-9a59-6d1c2f3e4a5b.assinatura';
+
+// As esperas entre as tentativas, anotadas e sem relógio.
+function esperas() {
+  const feitas = [];
+  const espera = async (ms) => { feitas.push(ms); };
+  espera.feitas = feitas;
+  return espera;
+}
+
+test('o pré-cadastro do Eliteens vai só ao backend do Lobby, com a sessão e o comprovante', async () => {
+  const l = lobby(() => resposta(201, { protocolo: PRE_CADASTRO.numero_venda, situacao: 'enviado' }));
+  l.iniciaSessao(LOGIN_OK);
+  const espera = esperas();
+  assert.equal(await l.enviaPreCadastroEliteens(PRE_CADASTRO, COMPROVANTE, l.sessaoLobby.geracao, espera), 'enviado');
+  const [chamada] = l.fetch.chamadas;
+  assert.equal(l.fetch.chamadas.length, 1);
+  assert.equal(chamada.url, '/api/venda/eliteens/pre-cadastro');
+  assert.equal(chamada.init.method, 'POST');
+  assert.equal(chamada.headers.Authorization, `Bearer ${LOGIN_OK.token}`);
+  assert.equal(chamada.headers['Content-Type'], 'application/json');
+  assert.deepEqual(chamada.corpo, { comprovante: COMPROVANTE, pre_cadastro: PRE_CADASTRO });
+  // Nada ao n8n nem ao Eliteens: só a rota relativa do Lobby.
+  assert.ok(l.fetch.chamadas.every((c) => c.url.startsWith('/api/')));
+  assert.deepEqual(espera.feitas, []);
+});
+
+test('o pré-cadastro pendente é "pendente"; o recusado pelo Eliteens, "recusado"; o não gravado, "nao_gravado"', async () => {
+  for (const [status, corpo, esperado] of [
+    [201, { situacao: 'pendente_envio' }, 'pendente'],
+    [200, { situacao: 'pendente_envio' }, 'pendente'],
+    // O `erro` ninguém reenvia sozinho: a tela não pode dizer "será reenviado".
+    [201, { situacao: 'erro' }, 'recusado'],
+    [200, { situacao: 'erro' }, 'recusado'],
+    [200, { situacao: 'enviado' }, 'enviado'],
+    [201, { situacao: 'outra' }, 'nao_gravado'],
+    [201, {}, 'nao_gravado'],
+    [201, undefined, 'nao_gravado'],
+  ]) {
+    const l = lobby(() => resposta(status, corpo));
+    l.iniciaSessao(LOGIN_OK);
+    assert.equal(await l.enviaPreCadastroEliteens(PRE_CADASTRO, COMPROVANTE, l.sessaoLobby.geracao, esperas()), esperado, `${status} ${JSON.stringify(corpo)}`);
+  }
+});
+
+test('o 401, o 403, o 409 e o 400 do pré-cadastro não repetem e não derrubam a sessão', async () => {
+  for (const status of [401, 403, 409, 400, 429]) {
+    const l = lobby(() => resposta(status, { erro: 'x' }));
+    l.iniciaSessao(LOGIN_OK);
+    const espera = esperas();
+    assert.equal(await l.enviaPreCadastroEliteens(PRE_CADASTRO, COMPROVANTE, l.sessaoLobby.geracao, espera), 'nao_gravado');
+    assert.equal(l.fetch.chamadas.length, 1, `${status} não repete`);
+    assert.deepEqual(l.quedas, [], `o ${status} do pré-cadastro não leva ao login`);
+    assert.ok(l.sessaoLobby.atual, 'a sessão continua');
+  }
+});
+
+test('rede e 5xx do Lobby repetem duas vezes, com espera, e depois desistem', async () => {
+  const l = lobby(() => resposta(502, {}));
+  l.iniciaSessao(LOGIN_OK);
+  const espera = esperas();
+  assert.equal(await l.enviaPreCadastroEliteens(PRE_CADASTRO, COMPROVANTE, l.sessaoLobby.geracao, espera), 'nao_gravado');
+  assert.equal(l.fetch.chamadas.length, 3);
+  assert.deepEqual(espera.feitas, l.ELITEENS_PRE_CADASTRO_ESPERAS_MS);
+
+  // A rede que volta na terceira: vale a resposta dela.
+  let vez = 0;
+  const r = lobby(() => {
+    vez += 1;
+    if (vez < 3) throw new TypeError('Failed to fetch');
+    return resposta(200, { situacao: 'enviado' });
+  });
+  r.iniciaSessao(LOGIN_OK);
+  assert.equal(await r.enviaPreCadastroEliteens(PRE_CADASTRO, COMPROVANTE, r.sessaoLobby.geracao, esperas()), 'enviado');
+  assert.equal(r.fetch.chamadas.length, 3);
+  // Toda tentativa leva o mesmo corpo (a rota não grava duas vezes o mesmo protocolo).
+  assert.ok(r.fetch.chamadas.every((c) => JSON.stringify(c.corpo) === JSON.stringify(r.fetch.chamadas[0].corpo)));
+});
+
+test('sem comprovante, sem sessão ou com outra sessão, o pré-cadastro nem sai', async () => {
+  const semComprovante = lobby();
+  semComprovante.iniciaSessao(LOGIN_OK);
+  assert.equal(await semComprovante.enviaPreCadastroEliteens(PRE_CADASTRO, null, semComprovante.sessaoLobby.geracao, esperas()), 'nao_gravado');
+  assert.equal(semComprovante.fetch.chamadas.length, 0);
+
+  const saiu = lobby();
+  saiu.iniciaSessao(LOGIN_OK);
+  const geracao = saiu.sessaoLobby.geracao;
+  saiu.encerraSessao();
+  assert.equal(await saiu.enviaPreCadastroEliteens(PRE_CADASTRO, COMPROVANTE, geracao, esperas()), 'nao_gravado');
+  // Outra pessoa entrou no aparelho: não vai em nome dela.
+  saiu.iniciaSessao({ ...LOGIN_OK, token: 'eyJ.outra', email: 'dora@exemplo.invalid' });
+  assert.equal(await saiu.enviaPreCadastroEliteens(PRE_CADASTRO, COMPROVANTE, geracao, esperas()), 'nao_gravado');
+  assert.equal(saiu.fetch.chamadas.length, 0);
+
+  // A sessão que troca entre uma tentativa e outra também para.
+  const troca = lobby(() => resposta(503, {}));
+  troca.iniciaSessao(LOGIN_OK);
+  const antes = troca.sessaoLobby.geracao;
+  const espera = async () => { troca.iniciaSessao({ ...LOGIN_OK, token: 'eyJ.outra' }); };
+  assert.equal(await troca.enviaPreCadastroEliteens(PRE_CADASTRO, COMPROVANTE, antes, espera), 'nao_gravado');
+  assert.equal(troca.fetch.chamadas.length, 1);
+});
+
+test('o pré-cadastro nunca lança, nem com o fetch quebrando de jeito estranho', async () => {
+  const l = lobby(() => { throw new Error('qualquer coisa'); });
+  l.iniciaSessao(LOGIN_OK);
+  assert.equal(await l.enviaPreCadastroEliteens(PRE_CADASTRO, COMPROVANTE, l.sessaoLobby.geracao, esperas()), 'nao_gravado');
+  // O corpo que não se lê é como a rede: tenta de novo, e desiste no fim.
+  const json = lobby(() => ({ ok: true, status: 201, json: () => { throw new Error('json quebrado'); } }));
+  json.iniciaSessao(LOGIN_OK);
+  assert.equal(await json.enviaPreCadastroEliteens(PRE_CADASTRO, COMPROVANTE, json.sessaoLobby.geracao, esperas()), 'nao_gravado');
+  assert.equal(json.fetch.chamadas.length, 3);
+});
+
+test('o prazo do pré-cadastro vale até o fim da leitura do corpo', async () => {
+  // A resposta chega, e o corpo não termina: o prazo aborta a leitura, e a
+  // tela não fica presa em "Registrando no Eliteens…".
+  const originais = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
+  const prazos = [];
+  globalThis.setTimeout = (fn) => { prazos.push(fn); return prazos.length; };
+  globalThis.clearTimeout = () => {};
+  try {
+    let segunda = false;
+    const l = lobby((url, init) => {
+      if (segunda) return resposta(201, { situacao: 'enviado' });
+      segunda = true;
+      return { ok: true, status: 201, json: () => new Promise((_, falha) => {
+        init.signal.addEventListener('abort', () => falha(new Error('abortado')));
+      }) };
+    });
+    l.iniciaSessao(LOGIN_OK);
+    const vai = l.enviaPreCadastroEliteens(PRE_CADASTRO, COMPROVANTE, l.sessaoLobby.geracao, esperas());
+    await new Promise((ok) => originais.setTimeout(ok, 10));
+    assert.equal(prazos.length, 1, 'o prazo foi armado');
+    prazos[0]();
+    assert.equal(await vai, 'enviado', 'abortada a leitura, tentou de novo');
+    assert.equal(l.fetch.chamadas.length, 2);
+  } finally {
+    globalThis.setTimeout = originais.setTimeout;
+    globalThis.clearTimeout = originais.clearTimeout;
+  }
+});
+
 // ----- o modal do gerente ----------------------------------------------------
 
 test('o modal do gerente pede "para: negociacao" e confere o papel', async () => {
@@ -576,4 +733,13 @@ test('sem sessão, o App não mostra catálogo nem formulário', () => {
   const login = render.indexOf('if (!sessao) return <TelaDeLogin');
   assert.ok(login > 0, 'o login tem de ser o primeiro retorno do render');
   assert.ok(login < render.indexOf('renderLobby()') && login < render.indexOf('<div className="app-shell">'));
+});
+
+test('a venda que o n8n bloqueou (received: false) não manda o pré-cadastro', () => {
+  const l = lobby(() => resposta(200, {}));
+  assert.equal(l.vendaBloqueadaNoN8n({ received: false, motivo: 'valores_adulterados' }), true);
+  assert.equal(l.vendaBloqueadaNoN8n([{ received: false, motivo: 'assinatura_invalida' }]), true);
+  for (const resposta of [{ received: true }, {}, [], null, undefined, 'ok', { received: 'false' }]) {
+    assert.equal(l.vendaBloqueadaNoN8n(resposta), false, JSON.stringify(resposta));
+  }
 });

@@ -283,6 +283,16 @@ LOBBY_CASAIS_CONSULTAS_POR_HORA = max(1, int(os.environ.get("LOBBY_CASAIS_CONSUL
 EVENTOS_API_URL = os.environ.get("EVENTOS_API_URL", "https://eventos.sejaap.com.br").strip()
 LOBBY_INTEGRACAO_CHAVE = os.environ.get("LOBBY_INTEGRACAO_CHAVE", "").strip()
 
+# === Pré-cadastro no Eliteens (TSK-1850) ===
+# Depois da venda do Eliteens, o backend manda o pré-cadastro do aluno ao app do
+# Eliteens (`apps/eliteens/cliente.py`), com esta chave no `Authorization: Chave`;
+# o navegador nunca a vê. Sem a URL ou sem a chave, o pré-cadastro é GRAVADO e
+# fica pendente de envio, com um aviso no log; a venda segue. A URL tem de ser
+# https (http só no loopback, o dos testes). Sem valor de produção aqui: vem do
+# .env (ver o .env.example e o RUNBOOK).
+ELITEENS_URL = os.environ.get("ELITEENS_URL", "").strip()
+ELITEENS_INTEGRACAO_CHAVE = os.environ.get("ELITEENS_INTEGRACAO_CHAVE", "").strip()
+
 # === n8n ===
 # Segredo compartilhado com o fluxo do n8n, que o usa para chamar
 # /api/venda/validar. Sem ele o endpoint responde 503 e o n8n cai no ramo de
@@ -402,6 +412,10 @@ REST_FRAMEWORK = {
         # com a sessão dele) de varrer códigos e de esgotar o balde dos outros.
         "eventos_busca": os.environ.get("LOBBY_RATE_EVENTOS_BUSCA", "20/min"),
         "eventos_confirmacao": os.environ.get("LOBBY_RATE_EVENTOS_CONFIRMACAO", "20/min"),
+        # O pré-cadastro do Eliteens (TSK-1850), por pessoa: um por venda (mais
+        # duas repetições se o Lobby não responder). Cada comprovante novo do
+        # Eliteens seria um POST ao app de lá.
+        "eliteens_pre_cadastro": os.environ.get("LOBBY_RATE_ELITEENS_PRE_CADASTRO", "60/hour"),
         # Integração com o Conecta (TSK-1059, ADR-002 §10.4). Toda chamada sai do
         # MESMO IP, o do servidor do Conecta: teto por IP limitaria o portal
         # inteiro de uma vez. Depois da asserção a chamada tem pessoa, e o teto é
@@ -471,6 +485,9 @@ if "test" in sys.argv:
     # Nem a plataforma de eventos (TSK-1763): quem testa liga uma falsa.
     EVENTOS_API_URL = ""
     LOBBY_INTEGRACAO_CHAVE = ""
+    # Nem o Eliteens (TSK-1850): quem testa liga um falso (`apps/eliteens/para_testes.py`).
+    ELITEENS_URL = ""
+    ELITEENS_INTEGRACAO_CHAVE = ""
 
 # O /metrics fica FORA do redirect para https, e isso é necessário, não frouxidão.
 #

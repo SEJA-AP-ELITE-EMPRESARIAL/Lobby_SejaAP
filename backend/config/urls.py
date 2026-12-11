@@ -34,6 +34,7 @@ urlpatterns = [
     path("api/", include("apps.categorias_financeiras.urls")),
     path("api/", include("apps.dh_avaliacao.urls")),
     path("api/", include("apps.casais.urls")),
+    path("api/", include("apps.eliteens.urls")),
     path("api/", include("apps.eventos.urls")),
     path("api/", include("apps.integracao.urls")),
     path(

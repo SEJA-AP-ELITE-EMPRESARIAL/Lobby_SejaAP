@@ -162,7 +162,9 @@ jobs:
         # index.html com fetch e sessionStorage de mentira: o 401 volta ao login
         # com o motivo, o comprovante leva a sessão e o X-Lobby-Autorizacao, o
         # 401 dele para a venda, sair com o comprovante a caminho não manda nada
-        # ao n8n, e o payload ganha o enviado_por sem perder campo.
+        # ao n8n, e o payload ganha o enviado_por sem perder campo. O pré-cadastro
+        # do Eliteens (TSK-1850) vai com a sessão e o comprovante, tenta de novo
+        # só no 5xx, e o 401 dele não derruba a sessão.
         run: node --test tests/front/sessao.test.mjs
 
       - name: Sinal de presença da tela (um por minuto, troca de tela, nada sem login)
@@ -193,9 +195,10 @@ jobs:
         # parcela é o total dividido no centavo; cada etapa diz o que falta; o
         # código da turma é ELT-AAAA-MM, o mês da venda em Brasília; o
         # pré-cadastro do Eliteens leva origem e modalidade, sem CPF nem endereço
-        # do jovem; o número do contrato é o protocolo ELT-AAMMDDPRRRRR; e o
-        # webhook segue vazio. Dois fusos, porque o protocolo e as datas saem do
-        # Date.
+        # do jovem e vai ao backend só depois do sucesso no n8n (TSK-1850); o
+        # número do contrato é o protocolo ELT-AAMMDDPRRRRR; e o webhook é o
+        # onboarding-cliente-eliteens. Dois fusos, porque o protocolo e as datas
+        # saem do Date.
         run: |
           TZ=America/Sao_Paulo node --test tests/front/eliteens.test.mjs
           TZ=UTC node --test tests/front/eliteens.test.mjs
