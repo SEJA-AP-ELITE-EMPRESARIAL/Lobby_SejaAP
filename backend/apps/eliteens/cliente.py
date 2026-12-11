@@ -77,10 +77,13 @@ class Resultado:
 
 def url_base():
     """A `ELITEENS_URL`, sem a barra do fim; `None` sem ela, ou com ela fora de
-    https (fora do loopback) — esta com um ERROR no log.
+    https (fora do loopback), com consulta (`?`), fragmento (`#`) ou usuário e
+    senha — estas com um ERROR no log.
 
     É o começo do link da ficha (TSK-1866, `{ELITEENS_URL}/ficha/<token>`), que
-    não precisa da chave, e da rota do pré-cadastro (`configuracao`)."""
+    não precisa da chave, e da rota do pré-cadastro (`configuracao`). A
+    consulta e o fragmento ficariam ANTES do `/ficha/<token>` (o link sairia
+    quebrado no contrato), e o usuário e a senha iriam no link à família."""
     url = str(getattr(settings, "ELITEENS_URL", "") or "").strip().rstrip("/")
     if not url:
         return None
@@ -93,6 +96,12 @@ def url_base():
         return None
     if partes.scheme != "https" and not (partes.scheme == "http" and partes.hostname in LOOPBACK):
         logger.error("Eliteens: ELITEENS_URL tem de ser https; a integração fica desligada")
+        return None
+    if partes.query or partes.fragment or "?" in url or "#" in url or partes.username or partes.password:
+        logger.error(
+            "Eliteens: ELITEENS_URL tem de ser só o endereço base (sem ?, # nem usuário e senha); "
+            "a integração fica desligada"
+        )
         return None
     return url
 

@@ -86,7 +86,9 @@ BYTES_DO_TOKEN = 32
 # hexadecimais), com folga para outro formato.
 _ATENDIMENTO = re.compile(r"[A-Za-z0-9_-]{16,64}")
 # Quantos comprovantes uma reserva guarda (um por *Finalizar*; o teto por
-# pessoa da rota já é de 60 por hora): só para a lista não crescer sem fim.
+# pessoa da rota já é de 60 por hora), para a lista não crescer sem fim. Nenhum
+# é descartado (qualquer um pode ter chegado ao n8n): passou disso, a reserva
+# recusa a tentativa (`TentativasDemais`), e a venda não sai.
 MAX_COMPROVANTES_DA_RESERVA = 50
 
 ORIGENS = ("pro", "externo")
@@ -120,6 +122,10 @@ class VendaDeTeste(Exception):
 
 class SemReserva(Exception):
     """A venda não tem o link da ficha reservado (uma aba de antes da TSK-1866)."""
+
+
+class TentativasDemais(Exception):
+    """O mesmo número passou de `MAX_COMPROVANTES_DA_RESERVA` tentativas."""
 
 
 class FichaNaoConfigurada(Exception):
@@ -429,8 +435,14 @@ def _a_mesma_reserva(existente, comprovante, consultor, atendimento):
             )
             if linha is not None:
                 novo = str(comprovante.pk)
-                linha.comprovantes = [c for c in linha.comprovantes if c != novo][-(MAX_COMPROVANTES_DA_RESERVA - 1):]
-                linha.comprovantes.append(novo)
+                if novo not in linha.comprovantes:
+                    if len(linha.comprovantes) >= MAX_COMPROVANTES_DA_RESERVA:
+                        logger.error(
+                            "reserva da ficha do Eliteens %s: %s tentativas do mesmo número; a venda não sai",
+                            linha.protocolo, len(linha.comprovantes),
+                        )
+                        raise TentativasDemais(linha.protocolo)
+                    linha.comprovantes = [*linha.comprovantes, novo]
                 linha.comprovante = comprovante.pk
                 linha.save(update_fields=["comprovante", "comprovantes", "atualizado_em"])
                 return linha
@@ -627,9 +639,23 @@ def apagar_reservas_vencidas(agora=None):
     """Apaga as reservas do link da ficha (TSK-1866) com mais de
     `VIDA_DA_RESERVA`, que nunca foram confirmadas: a venda que o n8n bloqueou,
     a que não saiu, a que ficou numa aba fechada. O link já venceu, e o token
-    não serve a ninguém. Devolve quantas apagou."""
+    não serve a ninguém. Devolve quantas apagou.
+
+    A reserva com um comprovante que o n8n VALIDOU (o contrato pode ter saído
+    com o link, e a confirmação não chegou) deixa, antes de sumir, um ERROR no
+    log com o protocolo: é o registro que fica para a coordenação conferir se
+    o aluno foi cadastrado à mão (o `--listar` a mostrava até aqui)."""
     agora = agora or timezone.now()
-    apagadas, _ = PreCadastroEliteens.objects.filter(
+    vencidas = PreCadastroEliteens.objects.filter(
         situacao=Situacao.RESERVADO, criado_em__lte=agora - VIDA_DA_RESERVA,
-    ).delete()
+    )
+    for linha in vencidas.only("pk", "protocolo", "comprovante", "comprovantes"):
+        if ComprovanteVenda.objects.filter(pk__in=comprovantes_da_linha(linha), consumido_em__isnull=False).exists():
+            logger.error(
+                "reserva da ficha do Eliteens %s apagada com 30 dias, mas o n8n validou a venda: o contrato "
+                "pode ter saído com o link, e o Eliteens não recebeu o pré-cadastro. Confira se o aluno foi "
+                "cadastrado à mão",
+                linha.protocolo,
+            )
+    apagadas, _ = vencidas.delete()
     return apagadas

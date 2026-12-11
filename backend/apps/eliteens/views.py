@@ -19,7 +19,10 @@ comprovante e antes do POST ao n8n. Sem o link, a venda não sai.
     409  o número já é de outra venda (reservado por outra pessoa ou por outro
          atendimento, ou já confirmado): nada muda, e a tela troca o número;
     400  o corpo fora da forma (sem o `atendimento`, por exemplo);
-    503  sem `ELITEENS_URL` neste servidor (ou fora de https): nada é gravado;
+    422  o mesmo número passou de 50 tentativas (`MAX_COMPROVANTES_DA_RESERVA`):
+         nada muda, e a venda não sai;
+    503  sem `ELITEENS_URL` neste servidor (ou fora de https, ou com ?, # ou
+         usuário e senha): nada é gravado;
     429  o teto por pessoa (`LOBBY_RATE_ELITEENS_FICHA`).
 
 `POST /api/venda/eliteens/pre-cadastro` — a tela chama depois do sucesso da
@@ -98,6 +101,12 @@ def ficha(request):
         return _resposta(
             {"erro": "Este número de contrato já é de outra venda.", "motivo": "numero_de_outra_venda"},
             status.HTTP_409_CONFLICT,
+        )
+    except servicos.TentativasDemais:
+        return _resposta(
+            {"erro": "Este número de contrato passou do limite de tentativas de envio. "
+                     "A venda não foi enviada: avise a equipe técnica."},
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
         )
     except servicos.PreCadastroInvalido as erro:
         logger.warning("reserva da ficha do Eliteens fora da forma: %s", erro)

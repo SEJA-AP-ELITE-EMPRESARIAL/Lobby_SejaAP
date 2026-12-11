@@ -760,6 +760,18 @@ passaram pela validação (bloqueadas, abandonadas, o n8n fora).
   Nada muda: a tela troca o número do contrato e pede para finalizar de novo.
 - `pré-cadastro do Eliteens <protocolo> sem a reserva do link da ficha`: uma
   aba de antes do deploy (acima). O aluno vai à mão.
+- `reserva da ficha do Eliteens <protocolo> apagada com 30 dias, mas o n8n
+  validou a venda`: a limpeza do cron apagou uma reserva marcada no
+  `--listar` que ninguém tratou. O contrato pode ter saído com um link que o
+  Eliteens não conhece (e que já venceu): confira com a coordenação se o
+  aluno foi cadastrado à mão.
+- `reserva da ficha do Eliteens <protocolo>: N tentativas do mesmo número`: o
+  mesmo número passou de 50 *Finalizar*; a venda não sai (a tela pede para
+  avisar a equipe técnica). Confira no n8n se alguma das tentativas chegou; um
+  atendimento novo (*Novo cadastro*) sai com outro número.
+- `ELITEENS_URL tem de ser só o endereço base`: a variável tem `?`, `#` ou
+  usuário e senha. Corrija (só `https://<host>[/caminho]`) e recrie o
+  backend; até lá, nenhuma venda do Eliteens sai.
 
 O token da ficha nunca vai a log, a mensagem de erro, ao `--listar` nem ao
 admin: só sai na resposta da reserva, dentro do `ficha_url`.

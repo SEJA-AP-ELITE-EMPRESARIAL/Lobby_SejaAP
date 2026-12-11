@@ -312,7 +312,11 @@ class ReservaTest(Base):
 
     def test_sem_eliteens_url_a_reserva_falha_com_erro_claro_e_nada_gravado(self):
         token = self.comprovante()
-        for url in ("", "  ", "http://eliteens.exemplo.invalid", "nem-url"):
+        # A consulta e o fragmento ficariam antes do `/ficha/<token>`, e o
+        # usuário e a senha iriam no link à família: a URL é só o endereço base.
+        for url in ("", "  ", "http://eliteens.exemplo.invalid", "nem-url", "https://eliteens.exemplo.invalid/?x=1",
+                    "https://eliteens.exemplo.invalid#ancora", "https://eliteens.exemplo.invalid/?",
+                    "https://usuario:senha@eliteens.exemplo.invalid", "https://usuario@eliteens.exemplo.invalid"):
             with self.subTest(url=url), override_settings(ELITEENS_URL=url), \
                     self.assertLogs("apps.eliteens", level="ERROR"):
                 resposta = self.reserva(token)
@@ -326,6 +330,23 @@ class ReservaTest(Base):
         with override_settings(ELITEENS_INTEGRACAO_CHAVE=""):
             resposta = self.reserva(self.comprovante())
         self.assertEqual(resposta.status_code, 201, resposta.content)
+
+    def test_passou_do_teto_de_tentativas_a_reserva_recusa_sem_descartar_comprovante(self):
+        """Nenhum comprovante sai da lista (qualquer um pode ter chegado ao n8n):
+        a tentativa a mais é recusada, e a venda não sai."""
+        primeiro = self.reservado()
+        cheios = [primeiro.split(".")[0]] + [str(uuid.uuid4()) for _ in range(servicos.MAX_COMPROVANTES_DA_RESERVA - 1)]
+        PreCadastroEliteens.objects.update(comprovantes=cheios)
+        token = self.comprovante()
+        with self.assertLogs("apps.eliteens.servicos", level="ERROR") as logs:
+            resposta = self.reserva(token)
+        self.assertEqual(resposta.status_code, 422, resposta.content)
+        self.assertIn("A venda não foi enviada", resposta.json()["erro"])
+        pre = PreCadastroEliteens.objects.get()
+        self.assertNotIn(pre.ficha_token, resposta.content.decode() + " ".join(logs.output))
+        self.assertEqual((pre.comprovantes, str(pre.comprovante)), (cheios, primeiro.split(".")[0]))
+        # Um comprovante que já está na lista continua valendo (nada novo a guardar).
+        self.assertEqual(self.reserva(primeiro).status_code, 200)
 
     def test_a_barra_no_fim_da_url_nao_dobra(self):
         with override_settings(ELITEENS_URL=self.url_do_eliteens + "/"):
@@ -1027,6 +1048,25 @@ class LimpezaTest(Base):
         self.assertEqual(PreCadastroEliteens.objects.get(protocolo=nova).situacao, Situacao.RESERVADO)
         # O pendente velho não é reserva: o reenvio o manda.
         self.assertEqual(PreCadastroEliteens.objects.get(protocolo=pendente).situacao, Situacao.ENVIADO)
+
+    def test_a_reserva_que_o_n8n_validou_deixa_um_error_no_log_antes_de_sumir(self):
+        validada, nao_vista = "ELT-261110300004", "ELT-261110300005"
+        self.validado(self.reservado(protocolo=validada))
+        self.reservado(protocolo=validada)
+        self.reservado(protocolo=nao_vista)
+        tokens = list(PreCadastroEliteens.objects.values_list("ficha_token", flat=True))
+        self.idade(validada, 31)
+        self.idade(nao_vista, 31)
+
+        with self.assertLogs("apps.eliteens.servicos", level="ERROR") as logs:
+            self.assertEqual(servicos.apagar_reservas_vencidas(), 2)
+
+        self.assertFalse(PreCadastroEliteens.objects.exists())
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn(validada, logs.output[0])
+        self.assertIn("o n8n validou a venda", logs.output[0])
+        for token in tokens:
+            self.assertNotIn(token, logs.output[0])
 
     def test_apaga_mesmo_sem_a_integracao_configurada(self):
         self.reservado()
