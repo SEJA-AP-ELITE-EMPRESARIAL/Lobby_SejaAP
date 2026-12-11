@@ -353,9 +353,15 @@ investigação a liberar, o aluno tem de ser cadastrado à mão no Eliteens (RUN
 *Eliteens*). Desde a TSK-1848 o
 contratante é pessoa física ou empresa (`contratante.tipo_pessoa`, `"PF"` ou
 `"PJ"`; na PJ o `cnpj` vem preenchido, o CPF, o RG e os dados civis vêm `null`,
-e o `participante.responsavel` traz o responsável pelo jovem): o fluxo tem de
+e o `participante.responsavel` trazia o responsável pelo jovem): o fluxo tem de
 aceitar os dois. O contratante não é assinado, e o comprovante é o mesmo nos
-dois. O fluxo valida como descrito acima, com o mesmo nó "Validar venda" e o
+dois. Desde a TSK-1866, o `participante` é só `{nome, ficha_url,
+ficha_expira_em, autorizacao_instagram}`, na PF e na PJ: o contrato que o fluxo
+gera tem de levar o `ficha_url` (o link da ficha do participante, no Eliteens,
+válido até `ficha_expira_em`) ao contratante, que por ele preenche os dados do
+jovem e do responsável. O `ficha_url` não é assinado nem precisa ser conferido
+aqui: o Lobby só manda a venda ao fluxo depois de reservá-lo, e quem confere o
+token é o Eliteens. O fluxo valida como descrito acima, com o mesmo nó "Validar venda" e o
 mesmo Switch, e mais isto:
 
 1. **O que o Lobby assina** é o dinheiro, em `comprovante_valores`: o

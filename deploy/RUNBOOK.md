@@ -465,8 +465,9 @@ O código da turma passou a ser automático (`ELT-AAAA-MM`, o mês da venda em
 Brasília) e travado; a etapa Turma pede a origem (Elite Pro ou Externo) e a
 modalidade (completa, online ou presencial), que **não** vão ao n8n; o
 contratante pode ser empresa (o seletor e o *Validar CNPJ* do Casais, sem a
-conferência do Elite no Conecta) e, na empresa, a etapa Participante pede o
-responsável pelo jovem (nome, WhatsApp e e-mail). Ver o README, *Eliteens*.
+conferência do Elite no Conecta) e, na empresa, a etapa Participante pedia o
+responsável pelo jovem (nome, WhatsApp e e-mail; saiu na TSK-1866, abaixo).
+Ver o README, *Eliteens*.
 
 **O deploy** é o roteiro [Só o front](#só-o-front) (o `index.html`): **sem migration**, sem
 variável nova, e o backend não muda (o comprovante assina só o dinheiro e
@@ -544,10 +545,12 @@ variáveis novas** no `lobby.env`:
    primeira venda. (O teste deixa um ERROR `recusado` no log, com o protocolo
    `teste-da-chave`: é ele.)
 
-   Sem `ELITEENS_URL` ou sem a chave (o "DESLIGADA"), a venda sai do mesmo
-   jeito: o pré-cadastro fica gravado como `pendente_envio`, com o aviso
-   `pré-cadastro do Eliteens … gravado e pendente de envio` no log, e vai quando
-   as variáveis entrarem (o reenvio, abaixo).
+   Sem a chave (o "DESLIGADA"), a venda sai do mesmo jeito: o pré-cadastro
+   fica gravado como `pendente_envio`, com o aviso `pré-cadastro do Eliteens …
+   gravado e pendente de envio` no log, e vai quando a chave entrar (o reenvio,
+   abaixo). **Sem a `ELITEENS_URL`, desde a TSK-1866 a venda do Eliteens não
+   sai**: o link da ficha não é reservado, e o *Finalizar* para antes do n8n
+   (ver *Só o nome do participante e o link da ficha*, abaixo).
 
 **O reenvio (cron).** O que o Eliteens não recebeu na hora (5xx, 408, 429,
 lento, fora, ou um 200 sem o `id` do contrato) fica `pendente_envio`; o comando
@@ -561,7 +564,8 @@ cron, **instalada noutro card** (de operação), em
 
 O `flock` impede duas passadas juntas; o `-T` é porque o cron não tem
 terminal. A saída leva o protocolo, a situação e o motivo, nunca dado do aluno.
-Sem as variáveis, o comando avisa e sai com 0 (não mexe em nada).
+Sem as variáveis, o comando avisa e sai com 0 (não manda nada; só apaga as
+reservas vencidas, desde a TSK-1866).
 
 **Até o cron entrar, nada reenvia sozinho**, e a tela de sucesso já diz "O
 cadastro no Eliteens será reenviado." para o `pendente_envio`. O ideal é
@@ -574,12 +578,12 @@ pendentes.
 ```bash
 sudo docker compose exec backend python manage.py reenviar_pre_cadastros_eliteens --listar
 # ELT-261210312345  pendente_envio  3 tentativa(s)  criado em 10/12/2026 09:00  HTTP 503 integracao_desligada
-# 1 pendente(s) de envio, 0 com erro, 12 enviado(s).
+# 1 pendente(s) de envio, 0 com erro, 12 enviado(s), 0 reserva(s) do link sem a venda confirmada.
 ```
 
 Ou no `/django-admin/` → *Eliteens* → *pré-cadastros do Eliteens* (só
-leitura, filtro por situação; o corpo não aparece, por ser dado de menor, e
-sai da linha quando o Eliteens o recebe).
+leitura, filtro por situação; o corpo e o token da ficha não aparecem, por
+serem dado de menor, e saem da linha quando o Eliteens o recebe).
 
 **Os `erro`** não são reenviados sozinhos. O recusado na hora apareceu ao
 consultor como "O Eliteens recusou o cadastro: avise a coordenação."; o que
@@ -654,6 +658,123 @@ o mesmo `numero_venda`): a coordenação cadastra o segundo aluno à mão.
    voltar.
 
 As duas variáveis podem ficar no `lobby.env`: o código de antes não as lê.
+
+#### Só o nome do participante e o link da ficha (TSK-1866)
+
+A etapa Participante pede **só o nome completo** do jovem (e a autorização de
+imagem), na PF e na PJ: o resto (nascimento, contato, documentos, endereço e o
+responsável) a família preenche na **ficha do participante**, no Eliteens, por
+um link que vai ao contratante junto com o contrato. No *Finalizar*, antes do
+n8n, o backend do Lobby **reserva** o link (`POST /api/venda/eliteens/ficha`:
+uma linha `PreCadastroEliteens` na situação nova `reservado`, com o token e a
+validade de 30 dias) e o devolve à tela, que o põe no `participante` do JSON do
+n8n. Depois do n8n, o pré-cadastro confirma a reserva e vai ao Eliteens no
+contrato da TSK-1865 (o aluno só com o nome, o contratante e a `ficha`). Ver o
+README, *Eliteens* e *Integrações*, "Venda Eliteens" e "Pré-cadastro no
+Eliteens".
+
+**Antes do deploy** (nesta ordem):
+
+- **O Eliteens com a TSK-1865 no ar** (a página `/ficha/<token>` e a rota de
+  pré-cadastro aceitando a `ficha` e o `contratante`). Sem ela, o link do
+  contrato não abre, e o pré-cadastro novo vira `erro` (o Eliteens de antes o
+  recusa com 400, e um 400 não é reenviado).
+- **O fluxo do n8n ajustado ao `participante` novo**: `{nome, ficha_url,
+  ficha_expira_em, autorizacao_instagram}`. Saíram `nacionalidade`,
+  `data_nascimento`, `rg`, `cpf`, `email`, `telefone`,
+  `mesmo_endereco_contratante`, `endereco` e `responsavel`; o contrato que o
+  n8n gera tem de levar o `ficha_url` ao contratante. O resto do JSON
+  (contratante, turma, pagamento, comprovante) não mudou. O Lobby **não** mexe
+  no n8n: combine a troca com quem cuida dele, e publique os dois juntos (o
+  Lobby novo com o n8n antigo manda o participante sem os dados que o fluxo
+  lia).
+- **A `ELITEENS_URL` no `lobby.env`** (já está desde a TSK-1850): agora é
+  **obrigatória** para a venda do Eliteens. Sem ela (ou fora de https), a
+  reserva responde 503 e a tela mostra "O link da ficha do Eliteens não está
+  configurado neste servidor (ELITEENS_URL). A venda não foi enviada: avise a
+  equipe técnica." — e a venda não sai. A chave não é preciso para o link, só
+  para o pré-cadastro, como antes.
+
+**O deploy** exige migration (`eliteens/0002`: só acrescenta três colunas
+vazias e a situação `reservado`; as linhas da TSK-1850 ficam como estão) e
+**nenhuma variável obrigatória nova**:
+
+| Variável | Valor |
+|---|---|
+| `LOBBY_RATE_ELITEENS_FICHA` | opcional (padrão `60/hour`, por pessoa): o teto da reserva do link |
+
+1. Roteiro [Com migration](#com-migration-a-ordem-importa): front e backend
+   **juntos**. Um front novo com o backend antigo recebe 404 na reserva, e a
+   venda do Eliteens não sai ("Não foi possível reservar o link da ficha…").
+   Um backend novo com uma **aba antiga** aberta: a aba manda a venda ao n8n
+   sem o link (o participante no formato de antes), e o pré-cadastro dela
+   responde 409 (`pré-cadastro do Eliteens … sem a reserva do link da ficha` no
+   log; a tela mostra "não foi registrado: avise a coordenação"), sem gravar
+   nada: a coordenação cadastra esse aluno à mão. **Peça aos consultores que
+   recarreguem o Lobby** (F5) logo depois do deploy.
+2. Confira:
+
+   ```bash
+   sudo docker compose exec backend python manage.py showmigrations eliteens        # [X] 0001_pre_cadastro  [X] 0002_reserva_da_ficha
+   sudo docker compose exec backend python manage.py shell -c \
+     "from apps.eliteens.cliente import url_base; print('link ligado' if url_base() else 'SEM ELITEENS_URL: a venda do Eliteens não sai')"
+   curl -s -o /dev/null -w '%{http_code}\n' -X POST https://lobby.sejaap.com.br/api/venda/eliteens/ficha   # 401: pede sessão
+   sudo docker compose exec backend python manage.py reenviar_pre_cadastros_eliteens --listar   # … 0 reserva(s) do link sem a venda confirmada.
+   ```
+
+   E, em Produtos → Eliteens, a etapa Participante só com o nome e o aviso "O
+   resto a família preenche.".
+
+**As reservas (`reservado`).** Nascem no *Finalizar* e viram `pendente_envio`
+quando o pré-cadastro chega, logo depois do n8n. A que fica `reservado` é a
+venda que não terminou: o n8n bloqueou (`received: false`) ou falhou, o
+consultor fechou a aba, a confirmação não chegou ao Lobby. Ela **nunca vai ao
+Eliteens** (nem pelo `--protocolo`), aparece no `--listar` (com 0 tentativas) e
+no `/django-admin/` (filtro *reservado*, sem o token), e o reenvio do cron a
+**apaga** depois de 30 dias ("N reserva(s) do link da ficha com mais de 30
+dias, sem a venda confirmada, apagada(s)."). Uma `reservado` de uma venda que
+o n8n **aceitou** (a confirmação não chegou: o Lobby fora na hora) é um contrato
+com um link que o Eliteens não conhece: a tela mostrou "não foi registrado:
+avise a coordenação", e a coordenação cadastra o aluno à mão.
+
+**No log, os ERRORs novos:**
+
+- `reserva da ficha do Eliteens sem ELITEENS_URL (ou fora de https)`: a
+  variável falta ou está errada; nenhuma venda do Eliteens sai até corrigir
+  (e recriar o backend: `sudo docker compose up -d backend`).
+- `reserva da ficha do Eliteens <protocolo>: o número já é de outra venda`:
+  dois *Finalizar* sortearam o mesmo número (ou outra pessoa repetiu o número
+  de uma venda). Nada muda: a tela troca o número do contrato e pede para
+  finalizar de novo.
+- `pré-cadastro do Eliteens <protocolo> sem a reserva do link da ficha`: uma
+  aba de antes do deploy (acima). O aluno vai à mão.
+
+O token da ficha nunca vai a log, a mensagem de erro, ao `--listar` nem ao
+admin: só sai na resposta da reserva, dentro do `ficha_url`.
+
+**Caminho de volta**, nesta ordem e num horário sem vendas do Eliteens:
+
+1. Com o backend novo ainda no ar, liste (`reenviar_pre_cadastros_eliteens
+   --listar`) e anote os `reservado`: os de venda que o n8n aceitou, a
+   coordenação cadastra à mão.
+2. Ainda com o backend novo, apague as reservas e desfaça a migration (com
+   linhas `reservado`, a situação ficaria fora da lista do código de antes):
+
+   ```bash
+   sudo docker compose exec backend python manage.py shell -c \
+     "from apps.eliteens.models import PreCadastroEliteens as P; print(P.objects.filter(situacao='reservado').delete())"
+   sudo docker compose exec backend python manage.py migrate eliteens 0001
+   ```
+
+   Os `pendente_envio` e `erro` ficam, com o corpo da TSK-1865 (o Eliteens
+   novo o aceita), e o reenvio de antes os manda como estão.
+3. A imagem anterior de front **e** backend (o passo 1 do roteiro): a etapa
+   Participante volta com os campos de antes, e o n8n volta a receber o
+   participante de antes — **o fluxo do n8n tem de voltar junto**.
+4. Peça aos consultores que recarreguem o Lobby.
+
+A `LOBBY_RATE_ELITEENS_FICHA`, se entrou, pode ficar no `lobby.env`: o código
+de antes não a lê.
 
 ### Venda com CNPJ de teste (TSK-1846)
 
