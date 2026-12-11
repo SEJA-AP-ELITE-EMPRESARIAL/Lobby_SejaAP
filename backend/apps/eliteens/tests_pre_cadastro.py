@@ -150,8 +150,9 @@ class Base(ComEliteensFalso, TestCase):
         self.assertEqual(self.recebidas, [])
 
     def envelhece(self, minutos=5):
-        """A linha criada há `minutos`: o reenvio só pega a que a rota já tentou."""
-        PreCadastroEliteens.objects.update(criado_em=timezone.now() - datetime.timedelta(minutes=minutos))
+        """A linha criada (e mexida) há `minutos`: o reenvio só pega a que a rota já tentou."""
+        antes = timezone.now() - datetime.timedelta(minutes=minutos)
+        PreCadastroEliteens.objects.update(criado_em=antes, atualizado_em=antes)
 
     def reenvia(self, *argumentos):
         saida, erros = io.StringIO(), io.StringIO()
@@ -898,6 +899,39 @@ class ReenvioTest(Base):
             self.assertNotIn(token, saida)
         self.assertEqual(len(self.recebidas), 3)
         self.assertEqual(PreCadastroEliteens.objects.count(), 4)
+
+    def test_a_confirmada_agora_de_uma_reserva_antiga_espera_a_tentativa_da_rota(self):
+        # A reserva de 20 minutos atrás (o n8n fora no primeiro Finalizar), e a
+        # confirmação de agora, com a rota ainda no primeiro POST (sem
+        # tentativa contada): o cron não manda o mesmo corpo junto.
+        self.vende()
+        antes = timezone.now() - datetime.timedelta(minutes=20)
+        PreCadastroEliteens.objects.update(
+            criado_em=antes, situacao=Situacao.PENDENTE_ENVIO, tentativas=0, atualizado_em=timezone.now(),
+        )
+        self.assertFalse(servicos.fila_do_reenvio().exists())
+        self.assertFalse(servicos.fila_do_reenvio(protocolos=[PROTOCOLO]).exists())
+        # Passada a espera, entra; e a que a rota já tentou entra pela criação, como antes.
+        PreCadastroEliteens.objects.update(atualizado_em=antes)
+        self.assertTrue(servicos.fila_do_reenvio().exists())
+        PreCadastroEliteens.objects.update(tentativas=1, atualizado_em=timezone.now())
+        self.assertTrue(servicos.fila_do_reenvio().exists())
+
+    def test_listar_marca_a_reserva_que_o_n8n_validou(self):
+        # Uma reserva cujo comprovante o n8n validou (a confirmação não chegou ao
+        # Lobby: o contrato pode ter saído com o link), e uma que ele não viu.
+        self.validado(self.reservado(protocolo="ELT-261210300005"))
+        self.reservado(protocolo="ELT-261210300006")
+        saida, _ = self.reenvia("--listar")
+        validada = next(linha for linha in saida.splitlines() if linha.startswith("ELT-261210300005"))
+        self.assertIn("reservado  0 tentativa(s)", validada)
+        self.assertTrue(validada.endswith("o n8n validou a venda: o contrato pode ter saído com o link, "
+                                          "e o Eliteens não o conhece (confira no n8n; o aluno vai à mão)"))
+        nao_vista = next(linha for linha in saida.splitlines() if linha.startswith("ELT-261210300006"))
+        self.assertNotIn("n8n", nao_vista)
+        self.assertIn("2 reserva(s) do link sem a venda confirmada.", saida)
+        for token in PreCadastroEliteens.objects.values_list("ficha_token", flat=True):
+            self.assertNotIn(token, saida)
 
     def test_a_resposta_tardia_nao_desfaz_o_enviado(self):
         with self.assertLogs("apps.eliteens", level="WARNING"):

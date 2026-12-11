@@ -561,9 +561,13 @@ def fila_do_reenvio(incluir_erros=False, teto=TETO_DE_TENTATIVAS, agora=None, pr
     não foi enviado, de qualquer tipo): é a escolha explícita de quem opera,
     e mesmo assim o envio não manda o CNPJ de teste (`cliente.enviar`). A
     linha recém-criada fica de fora (`ESPERA_DO_REENVIO`): a rota pode estar
-    tentando agora. A `reservado` (TSK-1866) nunca entra, nem pelo número: sem
-    a confirmação depois do n8n, não há venda a mandar."""
+    tentando agora. Desde a TSK-1866 a linha nasce na reserva, antes do n8n, e
+    a confirmação pode vir bem depois (o *Finalizar* repetido, um n8n lento):
+    a recém-confirmada, ainda sem tentativa, também fica de fora. A
+    `reservado` nunca entra, nem pelo número: sem a confirmação depois do n8n,
+    não há venda a mandar."""
     agora = agora or timezone.now()
+    limite = agora - ESPERA_DO_REENVIO
     if protocolos:
         filtro = Q(protocolo__in=protocolos) & ~Q(situacao__in=(Situacao.ENVIADO, Situacao.RESERVADO))
     else:
@@ -574,7 +578,8 @@ def fila_do_reenvio(incluir_erros=False, teto=TETO_DE_TENTATIVAS, agora=None, pr
                 erros &= ~Q(ultimo_erro__startswith=prefixo)
             filtro |= erros
     return (
-        PreCadastroEliteens.objects.filter(filtro, criado_em__lte=agora - ESPERA_DO_REENVIO)
+        PreCadastroEliteens.objects.filter(filtro, criado_em__lte=limite)
+        .exclude(tentativas=0, atualizado_em__gt=limite)
         .order_by("criado_em", "pk")
     )
 

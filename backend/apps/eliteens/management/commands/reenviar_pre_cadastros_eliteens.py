@@ -9,8 +9,9 @@ Reenvia ao Eliteens os pré-cadastros que ficaram pendentes (TSK-1850).
 Roda pelo cron do host (a linha está no RUNBOOK): uma passada, e sai. Tenta os
 `pendente_envio` abaixo do teto de tentativas (`--teto`, padrão
 `TETO_DE_TENTATIVAS`), do mais antigo ao mais novo; o que chega ao teto vira
-`erro`. A linha criada há menos de `ESPERA_DO_REENVIO` fica para a próxima: a
-rota pode estar tentando agora.
+`erro`. A linha criada há menos de `ESPERA_DO_REENVIO` (ou confirmada há menos
+disso, ainda sem tentativa: TSK-1866) fica para a próxima: a rota pode estar
+tentando agora.
 
 `--incluir-erros` é para DEPOIS de corrigir o que fez o Eliteens recusar (a
 chave trocada que deu 401, por exemplo): os `erro` de configuração ganham uma
@@ -27,7 +28,9 @@ A reserva do link da ficha (TSK-1866, `reservado`) nunca é reenviada, nem pelo
 `--protocolo`: sem a confirmação depois do n8n, não há venda a mandar. A que
 passou de 30 dias (`servicos.VIDA_DA_RESERVA`) sem ser confirmada (a venda
 bloqueada pelo n8n, a que não saiu) é APAGADA a cada passada (não no
-`--listar`), mesmo sem a integração configurada.
+`--listar`), mesmo sem a integração configurada. O `--listar` marca a reserva
+cujo comprovante o n8n VALIDOU: o contrato pode ter saído com o link, e a
+confirmação não chegou ao Lobby (o aluno vai à mão).
 
 A saída mostra o protocolo, a situação, as tentativas e o motivo — nunca o
 corpo (é dado pessoal) nem o token da ficha.
@@ -40,10 +43,15 @@ from django.utils import timezone
 
 from apps.eliteens import cliente, servicos
 from apps.eliteens.models import PreCadastroEliteens
+from apps.vendas.models import ComprovanteVenda
 
 logger = logging.getLogger("apps.eliteens.reenvio")
 
 Situacao = PreCadastroEliteens.Situacao
+AVISO_DA_RESERVA_VALIDADA = (
+    "o n8n validou a venda: o contrato pode ter saído com o link, e o Eliteens não o conhece "
+    "(confira no n8n; o aluno vai à mão)"
+)
 
 
 class Command(BaseCommand):
@@ -107,7 +115,7 @@ class Command(BaseCommand):
             contagem[pre.situacao] += 1
             self.stdout.write(f"{pre.protocolo}: {pre.situacao} ({pre.tentativas} tentativa(s)) {pre.ultimo_erro}".rstrip())
         for protocolo in sorted(set(protocolos or ()) - tentados):
-            self.stderr.write(f"{protocolo}: não tentado (não existe, já foi enviado, ou foi criado há menos de 2 min).")
+            self.stderr.write(f"{protocolo}: não tentado (não existe, já foi enviado, é só a reserva do link, ou foi criado ou confirmado há menos de 2 min).")
         resumo = (
             f"Reenvio do Eliteens: {contagem[Situacao.ENVIADO]} enviado(s), "
             f"{contagem[Situacao.PENDENTE_ENVIO]} ainda pendente(s), {contagem[Situacao.ERRO]} com erro."
@@ -116,12 +124,23 @@ class Command(BaseCommand):
         self.stdout.write(resumo)
 
     def listar(self):
-        linhas = (
+        linhas = list(
             PreCadastroEliteens.objects.exclude(situacao=Situacao.ENVIADO)
             .order_by("situacao", "criado_em")
-            .values_list("protocolo", "situacao", "tentativas", "criado_em", "ultimo_erro")
+            .values_list("protocolo", "situacao", "tentativas", "criado_em", "ultimo_erro", "comprovante")
         )
-        for protocolo, situacao, tentativas, criado_em, ultimo_erro in linhas:
+        # A reserva cujo comprovante o n8n validou (TSK-1866): a venda passou
+        # pela validação, e o contrato pode ter saído com o link, mas a
+        # confirmação não chegou. Sem ela o Eliteens não conhece o token.
+        validadas = set(
+            ComprovanteVenda.objects.filter(
+                pk__in=[linha[5] for linha in linhas if linha[1] == Situacao.RESERVADO],
+                consumido_em__isnull=False,
+            ).values_list("pk", flat=True)
+        )
+        for protocolo, situacao, tentativas, criado_em, ultimo_erro, comprovante in linhas:
+            if situacao == Situacao.RESERVADO and comprovante in validadas:
+                ultimo_erro = AVISO_DA_RESERVA_VALIDADA
             self.stdout.write(
                 f"{protocolo}  {situacao}  {tentativas} tentativa(s)  criado em {timezone.localtime(criado_em):%d/%m/%Y %H:%M}  {ultimo_erro}".rstrip()
             )
