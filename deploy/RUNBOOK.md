@@ -720,16 +720,30 @@ da seção dela, acima.
    # {"erro":"CNPJ de teste: o pré-cadastro não vai ao Eliteens."}  (HTTP 422)
    ```
 
+5. Só se a TSK-1850 já estava no ar antes deste deploy: o
+   `reenviar_pre_cadastros_eliteens --listar` (seção dela, acima). Uma linha
+   com o motivo "CNPJ de teste: o pré-cadastro não vai ao Eliteens." é uma
+   venda com o CNPJ real feita antes desta regra. Ela não vai mais ao
+   Eliteens: o cron a deixa em `erro`, e o `--incluir-erros` a deixa de fora.
+   Não a reenvie nem cadastre o aluno à mão. O corpo fica na linha, como em
+   todo `erro`.
+
 **Aba aberta antes do deploy:** ela não conhece a lista. Os falsos já são
 "CNPJ inválido" nela; o real passaria como venda de verdade, salvo no Casais
-(o comprovante dele leva o documento, e o servidor recusa com 422). Antes de
+(o comprovante dele leva o documento, e o servidor recusa com 422). No Eliteens
+PJ, a venda com o real também sai ao n8n, mas o pré-cadastro leva o 422 e a tela
+diz "O cadastro no Eliteens não foi registrado: avise a coordenação.". É a venda
+de teste que escapou pela aba antiga: não cadastre o aluno à mão. Antes de
 testar com o real, recarregue. Com o backend fora do ar, a tela usa a última
 lista que guardou na aba; sem ela, fica sem lista: **sem o aviso amarelo "Venda
 de TESTE" na tela, não finalize** uma venda com o real.
 
 **Caminho de volta:** a imagem anterior do front e do backend (as duas: só o
 front de volta fica sem a recusa na tela; só o backend de volta deixa a tela
-nova sem a lista, e o real volta a sair). Nada no banco para desfazer.
+nova sem a lista, e o real volta a sair). Nada no banco para desfazer. Mas, com
+o backend de volta, **não rode o `--incluir-erros` sem olhar o `--listar`**: o
+reenvio de antes desta entrega não conhece a recusa do CNPJ de teste e mandaria
+ao Eliteens as linhas em `erro` com esse motivo.
 
 ### Redis do Lobby (TSK-1068)
 
