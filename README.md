@@ -685,10 +685,10 @@ nova **sem lista nenhuma**: o backend fora ao abrir e ao finalizar (a busca tem
 prazo de 10 s, e estourado conta como fora, para não prender a abertura) **e**
 sem a reserva da aba. A tela guarda no `sessionStorage` da aba a última lista
 que a rota deu e a usa quando a rota não responde, então a aba recarregada com
-o backend fora segue reconhecendo a lista. Enquanto a lista for a da reserva,
-cada *Finalizar* pergunta à rota de novo, e a resposta dela é que decide: o CNPJ
-que saiu da lista no servidor não fica preso como teste até recarregar a
-página. Sem as duas, os falsos viram "CNPJ
+o backend fora segue reconhecendo a lista. Cada *Finalizar* pergunta à rota de
+novo, e a resposta dela é que decide (sem resposta, vale a lista que a aba já
+tinha): o CNPJ que saiu da lista no servidor não fica preso como teste até
+recarregar a página. Sem as duas, os falsos viram "CNPJ
 inválido", e o real sai sem comprovante, pelo *Conferir* do n8n.
 Fechar (1) e (2) pediria o n8n comparar o CNPJ do topo com o do bloco. Na
 prática: **teste com o real só numa aba recarregada depois do deploy e com o

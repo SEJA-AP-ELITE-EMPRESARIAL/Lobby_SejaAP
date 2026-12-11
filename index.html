@@ -652,15 +652,16 @@ function enviadoPor(sessao) {
 // ou no bloco assinado, nada sai — nem o comprovante (o servidor não grava, e
 // as métricas não contam), nem o POST ao webhook. Devolve um `VendaDeTeste` com
 // o payload que teria saído (com o `enviado_por`, e o comprovante que não foi
-// pedido). Sem a lista da rota (não veio na abertura, ou a da aba é a reserva),
-// ela é buscada aqui; sem resposta, vale a reserva. Se nem assim
-// vier (nem a reserva da aba, ver `carregaCnpjsDeTeste`), a venda segue para o
-// comprovante: com o backend no ar (a lista falhou sozinha, um 429 ou um 5xx de
-// passagem), ele recusa a venda de teste com 422 pelo `valores.cnpj`; com o
+// pedido). A lista é buscada de novo aqui, a cada envio: quem manda é a rota, e
+// a aba pode estar aberta desde antes de a lista mudar. Sem resposta, vale a
+// que a aba já tinha (ou a reserva, ver `carregaCnpjsDeTeste`). Se nem assim
+// houver lista, a venda segue para o comprovante: com o backend no ar (a lista
+// falhou sozinha, um 429 ou um 5xx de passagem), ele recusa a venda de teste
+// com 422 pelo `valores.cnpj`; com o
 // backend fora, o real sai sem comprovante, e o n8n o manda para conferência
 // (os falsos nem passam no `isCNPJ` sem a lista).
 async function enviaVenda({ url, payload, valores, tokenDeQuemAutoriza, geracao, aoPartir }) {
-  if (!cnpjsDeTeste.mapa || cnpjsDeTeste.daReserva) await carregaCnpjsDeTeste();
+  await carregaCnpjsDeTeste();
   if (geracao !== sessaoLobby.geracao) throw new SessaoTrocada();
   const cnpjDeTeste = cnpjDeTesteNaVenda(payload, valores);
   if (cnpjDeTeste) {
@@ -1092,9 +1093,9 @@ const CNPJS_DE_TESTE_PRAZO_MS = 10 * 1000;
 // backend fora — a sessão guardada abre sem conferir, e sem a reserva o CNPJ
 // real da lista sairia como venda de verdade. Entrar pede o backend, então toda
 // aba logada já recebeu a lista uma vez. Quem manda é sempre a rota: a reserva
-// só é lida quando ela falha e ainda não há lista, e enquanto a lista for a da
-// reserva, cada envio pergunta à rota de novo (o CNPJ que saiu da lista no
-// servidor não fica preso como teste até recarregar a página).
+// só é lida quando ela falha e ainda não há lista, e cada envio pergunta à rota
+// de novo (o CNPJ que saiu da lista no servidor não fica preso como teste até
+// recarregar a página).
 const CNPJS_DE_TESTE_CHAVE = 'lobby.cnpjsDeTeste';
 function guardaDaListaDeTeste() {
   try { return sessionStorage; } catch { return null; }
@@ -1102,12 +1103,11 @@ function guardaDaListaDeTeste() {
 function recuperaCnpjsDeTeste() {
   try {
     const bruta = guardaDaListaDeTeste().getItem(CNPJS_DE_TESTE_CHAVE);
-    return !!bruta && guardaCnpjsDeTeste(JSON.parse(bruta), { daReserva: true });
+    return !!bruta && guardaCnpjsDeTeste(JSON.parse(bruta));
   } catch { return false; }
 }
 // `mapa`: Map(14 dígitos → nome, ou null no real). null = a lista ainda não veio.
-// `daReserva`: o mapa é o da reserva da aba, e não o da rota.
-const cnpjsDeTeste = { mapa: null, daReserva: false };
+const cnpjsDeTeste = { mapa: null };
 // Só a máscara sai (ponto, hífen, barra, espaço), como no servidor: o que sobra
 // tem de ser um item da lista inteiro (com uma letra no meio, não casa).
 const digitosDoCnpjDeTeste = (v) => String(v == null ? '' : v).replace(/[.\-\/\s]/g, '').toUpperCase();
@@ -1119,9 +1119,8 @@ function ehCnpjDeTeste(v) {
 function nomeDoCnpjDeTeste(v) {
   return ehCnpjDeTeste(v) ? (cnpjsDeTeste.mapa.get(digitosDoCnpjDeTeste(v)) || null) : null;
 }
-// A resposta da rota, `{ cnpjs: { "<14 dígitos>": "<nome>" | null } }` (ou a
-// reserva da aba, com `daReserva`).
-function guardaCnpjsDeTeste(d, { daReserva = false } = {}) {
+// A resposta da rota, `{ cnpjs: { "<14 dígitos>": "<nome>" | null } }`.
+function guardaCnpjsDeTeste(d) {
   if (!d || !d.cnpjs || typeof d.cnpjs !== 'object' || Array.isArray(d.cnpjs)) return false;
   const mapa = new Map();
   Object.entries(d.cnpjs).forEach(([cnpj, nome]) => {
@@ -1129,7 +1128,6 @@ function guardaCnpjsDeTeste(d, { daReserva = false } = {}) {
     if (/^[0-9A-Z]{14}$/.test(digitos)) mapa.set(digitos, typeof nome === 'string' && nome.trim() ? nome.trim() : null);
   });
   cnpjsDeTeste.mapa = mapa;
-  cnpjsDeTeste.daReserva = daReserva;
   return true;
 }
 // Busca a lista. Só o fim da sessão lança (quem cuida é o login); rede, 5xx,

@@ -138,6 +138,10 @@ const envio = (l, cnpj, extra = {}) => ({
   url: WEBHOOK, payload: payloadDoElite(cnpj), valores: valoresDoElite(cnpj), geracao: l.sessaoLobby.geracao, ...extra,
 });
 const n8n = (l) => l.fetch.chamadas.filter((c) => c.url.includes('n8n.sejaap.com.br'));
+// O envio pergunta a lista à rota a cada vez (é leitura, no próprio Lobby): o que
+// não pode sair é o resto.
+const ROTA_DA_LISTA = '/api/venda/cnpjs-de-teste';
+const alemDaLista = (l) => l.fetch.chamadas.filter((c) => c.url !== ROTA_DA_LISTA).map((c) => c.url);
 
 // ----- a lista ------------------------------------------------------------------
 
@@ -234,7 +238,8 @@ test('a venda de teste não pede o comprovante nem posta no n8n: volta o payload
   const l = lobby();
   const enviada = await l.enviaVenda(envio(l, FALSO_1));
   assert.ok(enviada instanceof l.VendaDeTeste);
-  assert.equal(l.fetch.chamadas.length, 0, 'nenhuma chamada: nem comprovante, nem webhook');
+  assert.deepEqual(alemDaLista(l), [], 'nada além da lista: nem comprovante, nem webhook');
+  assert.equal(l.fetch.para(ROTA_DA_LISTA).length, 1, 'a lista conferida na rota, a cada envio');
   assert.equal(enviada.cnpj, '11111111100000');
   assert.equal(enviada.destino, WEBHOOK);
   const { payload } = enviada;
@@ -258,7 +263,7 @@ test('os três falsos e o real, cada um num lugar do payload, não saem', async 
     const valores = { fluxo: 'apn', protocolo: 'APN-1', cnpj: null };
     const enviada = await l.enviaVenda({ url: WEBHOOK, payload, valores, geracao: l.sessaoLobby.geracao });
     assert.ok(enviada instanceof l.VendaDeTeste, JSON.stringify(payload));
-    assert.equal(l.fetch.chamadas.length, 0);
+    assert.deepEqual(alemDaLista(l), []);
   }
 });
 
@@ -326,42 +331,51 @@ test('a aba recarregada com o backend fora: vale a lista que a rota deu antes, e
   assert.equal(n8n(depois).length, 0);
   assert.equal(depois.fetch.para('/api/venda/comprovante').length, 0);
   // Com a lista da reserva, o envio perguntou à rota de novo (e ela seguia fora).
-  assert.equal(depois.fetch.para('/api/venda/cnpjs-de-teste').length, 2);
-  assert.equal(depois.cnpjsDeTeste.daReserva, true);
+  assert.equal(depois.fetch.para(ROTA_DA_LISTA).length, 2);
 });
 
-test('a lista da reserva não fica presa: com a rota de volta, o envio decide pela lista dela', async () => {
-  // A reserva da aba ainda tem o CNPJ que o servidor tirou da lista.
+test('a lista não fica presa: o CNPJ que saiu da lista no servidor sai como venda de verdade', async () => {
+  // O servidor tirou o real da lista depois de a aba abrir.
+  const semOReal = Object.fromEntries(Object.entries(LISTA).filter(([, nome]) => nome !== null));
+  const comALista = (rota) => (url) => (url === ROTA_DA_LISTA ? rota() : regraPadrao(url));
+
+  // (a) A aba abriu com a lista da rota, que ainda tinha o real.
+  let daRota = LISTA;
+  const a = lobby({ lista: null, regra: comALista(() => resposta(200, { cnpjs: daRota })) });
+  assert.equal(await a.carregaCnpjsDeTeste(), true);
+  assert.equal(a.ehCnpjDeTeste(NO_PAPEL_DO_REAL), true);
+  daRota = semOReal;
+  assert.deepEqual(await a.enviaVenda(envio(a, NO_PAPEL_DO_REAL)), { received: true });
+  assert.equal(n8n(a).length, 1);
+  assert.equal(n8n(a)[0].corpo.comprovante, 'uuid.hmac');
+  // E o falso segue de teste.
+  assert.ok((await a.enviaVenda(envio(a, FALSO_1))) instanceof a.VendaDeTeste);
+  assert.equal(n8n(a).length, 1);
+  assert.equal(a.fetch.para(ROTA_DA_LISTA).length, 3);
+
+  // (b) A aba abriu com a rota fora e a reserva (com o real); a rota voltou antes do Finalizar.
   const guarda = guardaEmMemoria();
   guarda.setItem('lobby.cnpjsDeTeste', JSON.stringify({ cnpjs: LISTA }));
-  const semOReal = Object.fromEntries(Object.entries(LISTA).filter(([, nome]) => nome !== null));
   let noAr = false;
+  const b = lobby({ lista: null, guarda, regra: comALista(() => (noAr ? resposta(200, { cnpjs: semOReal }) : resposta(503, {}))) });
+  assert.equal(await b.carregaCnpjsDeTeste(), false);
+  assert.equal(b.ehCnpjDeTeste(NO_PAPEL_DO_REAL), true);
+  noAr = true;
+  assert.deepEqual(await b.enviaVenda(envio(b, NO_PAPEL_DO_REAL)), { received: true });
+  assert.equal(n8n(b).length, 1);
+  assert.deepEqual(JSON.parse(guarda.itens.get('lobby.cnpjsDeTeste')), { cnpjs: semOReal });
+});
+
+test('a rota fora no envio: vale a lista que a aba já tinha, e a venda de teste não sai', async () => {
+  let noAr = true;
   const l = lobby({
     lista: null,
-    guarda,
-    regra: (url) => (url === '/api/venda/cnpjs-de-teste' && !noAr ? resposta(503, {})
-      : url === '/api/venda/cnpjs-de-teste' ? resposta(200, { cnpjs: semOReal })
-        : regraPadrao(url)),
+    regra: (url) => (url === ROTA_DA_LISTA ? (noAr ? resposta(200, { cnpjs: LISTA }) : resposta(503, {})) : regraPadrao(url)),
   });
-  // Abriu com a rota fora: vale a reserva.
-  assert.equal(await l.carregaCnpjsDeTeste(), false);
-  assert.equal(l.cnpjsDeTeste.daReserva, true);
-  assert.equal(l.ehCnpjDeTeste(NO_PAPEL_DO_REAL), true);
-
-  // A rota voltou antes do Finalizar: o envio pergunta, e a venda sai como de verdade.
-  noAr = true;
-  const enviada = await l.enviaVenda(envio(l, NO_PAPEL_DO_REAL));
-  assert.deepEqual(enviada, { received: true });
-  assert.equal(n8n(l).length, 1);
-  assert.equal(n8n(l)[0].corpo.comprovante, 'uuid.hmac');
-  assert.equal(l.cnpjsDeTeste.daReserva, false);
-  assert.deepEqual(JSON.parse(guarda.itens.get('lobby.cnpjsDeTeste')), { cnpjs: semOReal });
-
-  // Com a lista da rota, o envio seguinte não pergunta de novo; o falso segue de teste.
-  const deTeste = await l.enviaVenda(envio(l, FALSO_1));
-  assert.ok(deTeste instanceof l.VendaDeTeste);
-  assert.equal(l.fetch.para('/api/venda/cnpjs-de-teste').length, 2);
-  assert.equal(n8n(l).length, 1);
+  assert.equal(await l.carregaCnpjsDeTeste(), true);
+  noAr = false;
+  assert.ok((await l.enviaVenda(envio(l, NO_PAPEL_DO_REAL))) instanceof l.VendaDeTeste);
+  assert.deepEqual(alemDaLista(l), []);
 });
 
 test('a reserva só vale sem a lista da rota, e a estragada é ignorada', async () => {
@@ -438,7 +452,7 @@ test('Casais na PJ com o falso: o payload e o bloco assinado o levam, e a venda 
   assert.equal(valores.casais.documento, FALSO_1);
   const enviada = await l.enviaVenda({ url: 'https://n8n.sejaap.com.br/webhook/onboarding-cliente-casais', payload, valores, geracao: l.sessaoLobby.geracao });
   assert.ok(enviada instanceof l.VendaDeTeste);
-  assert.equal(l.fetch.chamadas.length, 0);
+  assert.deepEqual(alemDaLista(l), []);
 });
 
 test('Casais na PF: o CNPJ de teste que sobrou digitado não vai no payload, e a venda sai', async () => {
@@ -467,7 +481,7 @@ test('Eliteens na PJ com o falso: o bloco assinado leva o cnpj, e a venda não s
   assert.equal(valores.cnpj, '22222222200000');
   const enviada = await l.enviaVenda({ url: '', payload, valores, geracao: l.sessaoLobby.geracao });
   assert.ok(enviada instanceof l.VendaDeTeste);
-  assert.equal(l.fetch.chamadas.length, 0);
+  assert.deepEqual(alemDaLista(l), []);
 });
 
 // ----- o Eliteens: a venda e o pré-cadastro (TSK-1850) ---------------------------
@@ -511,7 +525,7 @@ test('Eliteens na PJ com o CNPJ de teste: nem o webhook do n8n nem o pré-cadast
     assert.deepEqual(enviada.outros, []);
     // A segunda trava: chamado mesmo assim (e com um comprovante), não sai.
     assert.equal(await l.enviaPreCadastroEliteens(pre, 'uuid.hmac', l.sessaoLobby.geracao, semEspera), 'venda_de_teste');
-    assert.deepEqual(l.fetch.chamadas, [], cnpj);
+    assert.deepEqual(alemDaLista(l), [], cnpj);
   }
 });
 
