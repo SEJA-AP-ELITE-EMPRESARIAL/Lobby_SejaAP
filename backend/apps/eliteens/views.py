@@ -33,11 +33,12 @@ venda no n8n, com o comprovante que foi ao n8n (o da última reserva).
 
     201  {"protocolo", "situacao"}  a reserva confirmada agora; a situação é a da
          primeira tentativa (`enviado`, `pendente_envio` ou `erro`);
-    200  {"protocolo", "situacao"}  o mesmo protocolo de novo, com o mesmo
-         comprovante: a linha que já existe, como está, sem outro POST;
+    200  {"protocolo", "situacao"}  o mesmo protocolo de novo, com qualquer
+         comprovante da reserva: a linha que já existe, como está, sem outro POST;
     403  o comprovante não é desta venda (outro protocolo, outro fluxo, ou não
          é deste servidor): nada é gravado;
-    409  o número não tem a reserva do link (uma aba de antes da TSK-1866), ou
+    409  o número não tem a reserva do link (uma aba de antes da TSK-1866), a
+         reserva é de outra pessoa, ou
          tem a de OUTRA venda (outro comprovante): nada é gravado (ERROR no log);
     400  o corpo fora da forma (`campos` diz quais): nada é gravado;
     422  um CNPJ de teste no corpo (TSK-1846): nada é gravado, e nada vai ao

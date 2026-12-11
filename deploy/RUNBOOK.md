@@ -713,7 +713,12 @@ ficam como estão) e
    responde 409 (`pré-cadastro do Eliteens … sem a reserva do link da ficha` no
    log; a tela mostra "não foi registrado: avise a coordenação"), sem gravar
    nada: a coordenação cadastra esse aluno à mão. **Peça aos consultores que
-   recarreguem o Lobby** (F5) logo depois do deploy.
+   recarreguem o Lobby** (F5) logo depois do deploy. E no minuto entre a
+   migration (passo 3 do roteiro) e a troca dos containers (passo 4), o backend
+   antigo não consegue gravar o pré-cadastro (as colunas novas não têm valor
+   padrão no banco): a venda do Eliteens feita nesse minuto sai, mas a tela
+   mostra "não foi registrado: avise a coordenação", e o aluno vai à mão. Faça
+   o deploy fora do horário de vendas, ou confira o log desse minuto.
 2. Confira:
 
    ```bash
@@ -767,8 +772,11 @@ passaram pela validação (bloqueadas, abandonadas, o n8n fora).
   aluno foi cadastrado à mão.
 - `reserva da ficha do Eliteens <protocolo>: N tentativas do mesmo número`: o
   mesmo número passou de 50 *Finalizar*; a venda não sai (a tela pede para
-  avisar a equipe técnica). Confira no n8n se alguma das tentativas chegou; um
-  atendimento novo (*Novo cadastro*) sai com outro número.
+  avisar a equipe técnica). Confira no n8n se alguma das tentativas chegou.
+  Se nenhuma chegou, o consultor **recarrega a página** (F5; a venda é
+  digitada de novo e sai com outro número e outro atendimento) ou troca a
+  forma de pagamento (o número muda). Voltar e entrar de novo no Eliteens
+  não basta: o número e o atendimento ficam.
 - `ELITEENS_URL tem de ser só o endereço base`: a variável tem `?`, `#` ou
   usuário e senha. Corrija (só `https://<host>[/caminho]`) e recrie o
   backend; até lá, nenhuma venda do Eliteens sai.

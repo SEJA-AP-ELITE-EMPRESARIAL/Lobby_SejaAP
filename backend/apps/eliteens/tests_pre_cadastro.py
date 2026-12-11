@@ -597,6 +597,19 @@ class ComprovanteTest(Base):
         for dado in (JOVEM, CONTRATANTE_PF["email"]):
             self.assertNotIn(dado, aviso)
 
+    def test_so_quem_reservou_confirma(self):
+        """O token do comprovante passa pelo n8n: quem o lesse lá não confirma a
+        reserva de outra pessoa com um pré-cadastro inventado."""
+        token = self.validado(self.reservado())
+        outra_pessoa = User.objects.create_user(username="dora@exemplo.invalid", email="dora@exemplo.invalid")
+        with self.assertLogs("apps.eliteens.servicos", level="ERROR") as logs:
+            resposta = self.envia(pre_pf(nome="Outro Nome Inventado"), token, usuario=outra_pessoa)
+        self.assertEqual(resposta.status_code, 409, resposta.content)
+        self.assertSoAReserva()
+        self.assertNotIn(PreCadastroEliteens.objects.get().ficha_token, resposta.content.decode() + " ".join(logs.output))
+        # Quem reservou confirma normalmente depois.
+        self.assertEqual(self.envia(pre_pf(), token).status_code, 201)
+
     def test_o_comprovante_de_um_finalizar_anterior_do_mesmo_atendimento_confirma(self):
         """O Finalizar repetido trocou o comprovante da reserva, mas o de antes
         talvez tenha chegado ao n8n (a tela desistiu da resposta): ele também é

@@ -32,9 +32,11 @@ O CAMINHO
    comprovante ASSINOU (nunca do que o navegador mandou à parte). O corpo é
    montado campo a campo, e o resto do que vier é ignorado.
 5. A reserva vira `pendente_envio`, com o corpo, e só então vem o POST
-   (`tentar_enviar`). A mesma confirmação de novo (o mesmo comprovante) não faz
-   outro POST; com OUTRO comprovante é outra venda que sorteou o mesmo número,
-   e a rota responde 409.
+   (`tentar_enviar`). A confirmação de novo, com qualquer comprovante da
+   reserva (os das tentativas do mesmo atendimento), não faz outro POST; com
+   um comprovante que NÃO é da reserva é outra venda que sorteou o mesmo
+   número, e a rota responde 409. E só confirma quem reservou: outra sessão,
+   mesmo com um comprovante da lista, também é 409.
 
 A falha do Eliteens não volta à venda: a linha fica `pendente_envio` e o
 `manage.py reenviar_pre_cadastros_eliteens` (o cron) tenta de novo, com o mesmo
@@ -457,8 +459,11 @@ def registrar(corpo, consultor):
     """Confirma a reserva desta venda, depois do n8n, e tenta enviar. Devolve
     `(pre_cadastro, confirmado_agora)`.
 
-    A reserva tem de existir (senão `SemReserva`, sem gravar nada) e o
-    comprovante tem de ser um dos dela (o da última reserva, ou o de um
+    A reserva tem de existir (senão `SemReserva`, sem gravar nada), ser da
+    mesma pessoa que reservou (senão `OutraVendaComOMesmoNumero`: o token de um
+    comprovante passa pelo n8n, e quem o lesse lá não confirma a reserva de
+    outra pessoa com um pré-cadastro inventado), e o comprovante tem de ser um
+    dos dela (o da última reserva, ou o de um
     *Finalizar* anterior do mesmo atendimento, que talvez tenha chegado ao n8n
     apesar do erro na tela); outro comprovante com o mesmo número é outra venda
     (`OutraVendaComOMesmoNumero`). A confirmação grava o comprovante que ela
@@ -493,6 +498,12 @@ def registrar(corpo, consultor):
         )
         raise SemReserva(comprovante.protocolo)
     _a_mesma_venda(reserva, comprovante)
+    if reserva.reservado_por_id is not None and reserva.reservado_por_id != getattr(consultor, "pk", None):
+        logger.error(
+            "pré-cadastro do Eliteens %s: a sessão de %s não é a que reservou o link; nada foi gravado",
+            reserva.protocolo, getattr(consultor, "pk", None),
+        )
+        raise OutraVendaComOMesmoNumero(reserva.protocolo)
     if reserva.situacao != Situacao.RESERVADO:
         return reserva, False
 
