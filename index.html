@@ -8208,8 +8208,8 @@ function App({ motivoAoAbrir }) {
                 que o põe no contrato. A venda que o n8n bloqueou fica para
                 conferência, e a reserva não vai ao Eliteens: sem a linha. */}
             {isEliteens && s.eltPreCadastro !== 'bloqueada' && (
-              <p data-linha-ficha style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, font: '400 13px/1.5 var(--font-secondary)', color: 'var(--text-muted)', margin: '-16px auto 28px', maxWidth: 460 }}>
-                <span className="ms-icon" aria-hidden="true" style={{ fontSize: 16 }}>link</span>
+              <p data-linha-ficha style={{ textAlign: 'center', font: '400 13px/1.5 var(--font-secondary)', color: 'var(--text-muted)', margin: '-16px auto 28px', maxWidth: 460 }}>
+                <span className="ms-icon" aria-hidden="true" style={{ fontSize: 16, verticalAlign: '-3px', marginRight: 6 }}>link</span>
                 O link da ficha do participante vai ao contratante junto com o contrato.
               </p>
             )}
